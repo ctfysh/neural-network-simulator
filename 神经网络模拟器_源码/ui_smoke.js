@@ -425,6 +425,16 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   let csvOk = true;
   try { api.parseCSV('a,b\n1,5'); } catch (e) { csvOk = false; }
   assert(csvOk && getEl('pred-info').innerHTML.length > 0, 'single-row csv does not crash');
+  // 单行多维 CSV（3→1）：走多变量路径，曲线被丢弃但不崩溃（Review Focus #3 多变量路径）
+  api.parseCSV('a,b,c,y\n1,2,3,4');
+  assert(api.data.inDim === 3 && api.data.outDim === 1, 'single-row csv multi dims 3→1');
+  let csvMk = true;
+  try { api.drawSignal(); } catch (e) { csvMk = false; }
+  assert(csvMk && getEl('pred-info').innerHTML.length > 0, 'single-row csv multi view does not crash');
+  // 多维 CSV 含常数列（区间为 0）：多变量路径的归一化保护（Review Focus #5 多变量路径）
+  api.parseCSV('a,b,c,y\n1,2,3,4\n1,2,3,5\n1,2,3,6\n1,2,3,7');
+  api.drawSignal();
+  assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))), 'multi constant columns: no NaN pixels');
 
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
