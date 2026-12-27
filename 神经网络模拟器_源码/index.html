@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>神经网络模拟器 · 教学演示</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">神经网络模拟器 <span>· 教学演示</span></div>
+  <div class="toolbar">
+    <button id="btn-mode-edit" class="active">编辑</button>
+    <button id="btn-mode-run">运行</button>
+    <span class="sep"></span>
+    <button id="btn-auto">自动布局</button>
+    <button id="btn-clear">清空</button>
+    <button id="btn-example">示例网络</button>
+  </div>
+</header>
+
+<main>
+  <!-- 左侧面板 -->
+  <aside class="panel left">
+    <section>
+      <h3>网络类型</h3>
+      <div class="typegrid" id="typegrid">
+        <button class="typebtn active" data-type="mlp"><b>前馈</b><span>MLP</span></button>
+        <button class="typebtn" data-type="rnn"><b>循环</b><span>RNN</span></button>
+        <button class="typebtn" data-type="lstm"><b>长短期记忆</b><span>LSTM</span></button>
+        <button class="typebtn" data-type="gru"><b>门控循环</b><span>GRU</span></button>
+      </div>
+      <p class="hint" id="type-hint">前馈网络：信号单向逐层传播，适合静态映射。</p>
+    </section>
+
+    <section>
+      <h3>网络结构</h3>
+      <div class="row" id="row-hidden">
+        <label id="lbl-hidden">隐藏层配置</label>
+        <input id="arch-hidden" type="text" value="4,3" placeholder="如 4,3">
+      </div>
+      <div class="row" id="row-act">
+        <label>激活函数</label>
+        <select id="arch-act">
+          <option value="sigmoid">Sigmoid</option>
+          <option value="tanh">Tanh</option>
+          <option value="relu">ReLU</option>
+          <option value="linear">Linear</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>输出激活</label>
+        <select id="arch-outact">
+          <option value="linear">Linear</option>
+          <option value="sigmoid">Sigmoid</option>
+          <option value="tanh">Tanh</option>
+          <option value="softmax">Softmax</option>
+        </select>
+      </div>
+      <div class="row" id="row-seq" style="display:none">
+        <label>展开时间步</label>
+        <input id="seq-T" type="number" value="8" min="2" max="30">
+      </div>
+      <button id="btn-build" class="primary">生成网络</button>
+      <p class="hint" id="build-hint">输入/输出维度由数据自动决定。生成后可在画布拖拽、连线、删线。</p>
+    </section>
+
+    <section>
+      <h3>数据</h3>
+      <div class="row">
+        <label>任务类型</label>
+        <select id="data-task">
+          <option value="regression">回归 (拟合曲线)</option>
+          <option value="binary">二分类</option>
+          <option value="next">序列预测 (下一步)</option>
+          <option value="sine">序列拟合 (逐点)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>样本数</label>
+        <input id="data-n" type="number" value="100" min="10" max="2000">
+      </div>
+      <div class="row">
+        <label>目标函数</label>
+        <select id="data-fn">
+          <option value="sine">sin(x)</option>
+          <option value="quad">x²</option>
+          <option value="abs">|x|</option>
+          <option value="twosines">sin+0.5sin3x</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>噪声</label>
+        <input id="data-noise" type="number" value="0.05" step="0.01" min="0" max="1">
+      </div>
+      <button id="btn-gen">随机生成数据</button>
+      <button id="btn-import">导入 CSV</button>
+      <input id="file-input" type="file" accept=".csv,.txt" style="display:none">
+      <p class="hint">CSV 格式：每行 <code>x,y</code>（回归）或 <code>x1,x2,...,label</code>。</p>
+    </section>
+
+    <section>
+      <h3>训练参数</h3>
+      <div class="row">
+        <label>学习率</label>
+        <input id="tr-lr" type="number" value="0.05" step="0.001" min="0.0001" max="2">
+      </div>
+      <div class="row">
+        <label>迭代轮数</label>
+        <input id="tr-epochs" type="number" value="200" min="1" max="100000">
+      </div>
+      <div class="row">
+        <label>批量</label>
+        <select id="tr-batch">
+          <option value="1">SGD (1)</option>
+          <option value="8">8</option>
+          <option value="32" selected>32</option>
+          <option value="0">全量</option>
+        </select>
+      </div>
+    </section>
+  </aside>
+
+  <!-- 中间画布 -->
+  <section class="center">
+    <canvas id="cv"></canvas>
+      <div id="ed-layer"></div>
+    <div class="canvas-hint" id="canvas-hint">编辑模式：单击神经元/连线可改激活函数·偏置·权重 · 拖动改位置 · 双击重命名 · 右键更多 · 🔒=锁定不参与训练</div>
+    <div class="canvas-hint" id="seq-hint" style="display:none">序列模型：横向为时间展开 · 循环箭头表示隐状态跨时间传递 · 门控单元展开显示内部</div>
+    <div class="playbar">
+      <button id="btn-train" class="primary">▶ 训练</button>
+      <button id="btn-step">单步</button>
+      <button id="btn-reset">重置权重</button>
+      <button id="btn-stop">⏹ 停止</button>
+      <span class="stat" id="stat-epoch">epoch 0</span>
+      <span class="stat" id="stat-loss">loss —</span>
+    </div>
+  </section>
+
+  <!-- 右侧面板 -->
+  <aside class="panel right">
+    <section>
+      <h3>误差曲线</h3>
+      <canvas id="cv-loss" class="mini"></canvas>
+    </section>
+    <section>
+      <h3>信号与预测</h3>
+      <canvas id="cv-signal" class="mini tall"></canvas>
+      <p class="hint" id="pred-info">预测：—</p>
+    </section>
+    <section>
+      <h3>图例</h3>
+      <ul class="legend">
+        <li><i class="dot in"></i>输入层</li>
+        <li><i class="dot hid"></i>隐藏层</li>
+        <li><i class="dot out"></i>输出层</li>
+        <li>线宽/颜色 ∝ |权重|</li>
+        <li>节点内数字 = 当前激活值</li>
+      </ul>
+    </section>
+  </aside>
+</main>
+
+<script src="nn.js"></script>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
