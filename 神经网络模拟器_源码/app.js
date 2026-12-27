@@ -1,13 +1,9 @@
 /* ================= 全局状态 ================= */
-const net = new Net();             // MLP 实例
+let net = new Net();               // 当前网络（MLP 实例，序列模式下指向 seq）
 let seq = null;                    // 序列模型实例（RNN/LSTM/GRU）
 let netType = 'mlp';               // mlp | rnn | lstm | gru
 let mode = 'edit';                 // edit | run
-let layout = {};                   // 自动布局坐标缓存
-const S = {
-  dragging: null, linking: null, hover: null,
-  offset: { x: 0, y: 0 }, scale: 1,
-};
+const S = { dragging: null, linking: null, hover: null, selEdge: null };
 let data = { xs: [], ys: [], inDim: 1, outDim: 1, task: 'regression' };
 let lossHistory = [];
 let training = false, stopFlag = false;
@@ -24,10 +20,11 @@ function fitCanvas(c) {
   c._w = r.width; c._h = r.height;
 }
 function fitAll() { fitCanvas(cv); fitCanvas(cvLoss); fitCanvas(cvSig); drawAll(); }
-window.addEventListener('resize', fitAll);
+window.addEventListener('resize', () => { SIG.probe = null; fitAll(); });
 
 /* ================= 自动布局 ================= */
 function autoLayout() {
+  if (isSeq() || !net || typeof net.order !== 'function') return;
   const ord = net.order();
   const byLayer = {};
   ord.forEach(n => { (byLayer[n.layer] = byLayer[n.layer] || []).push(n); });
@@ -99,8 +96,10 @@ let drawAll = function () {
   // 正在拉线
   if (S.linking) {
     const a = net.getNode(S.linking.from);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(S.linking.mx, S.linking.my);
-    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+    if (a) {
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(S.linking.mx, S.linking.my);
+      ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
+    }
   }
   // 节点
   const R = 18;
@@ -133,8 +132,8 @@ let drawAll = function () {
 }
 
 /* ================= 序列模型渲染（时间展开） ================= */
-// 布局缓存：每个时间步的单元坐标，供交互/高亮使用
-let seqLayout = { cells: [], x: {}, y: {}, R: 16 };
+// 布局缓存：每个时间步的单元坐标，供交互/高亮使用；io 为 x_t/y_t 节点命中区
+let seqLayout = { cells: [], x: {}, y: {}, io: { x: {}, y: {} }, R: 16 };
 
 function drawSeq() {
   if (!seq) return;
@@ -146,6 +145,7 @@ function drawSeq() {
   const cellR = Math.max(9, Math.min(20, (H - padT - padB) / (Hh + 2) * 0.42));
   const cy = H / 2;
   seqLayout.R = cellR; seqLayout.cells = []; seqLayout.x = {}; seqLayout.y = {};
+  seqLayout.io = { x: {}, y: {} };
 
   const gates = seq.kind === 'lstm' ? ['i', 'f', 'g', 'o'] : seq.kind === 'gru' ? ['z', 'r', 'h'] : null;
   const gCol = { i: '#22c55e', f: '#ef4444', g: '#6366f1', o: '#f59e0b', z: '#22c55e', r: '#ef4444', h: '#6366f1' };
@@ -181,8 +181,9 @@ function drawSeq() {
     const cx = padL + t * colGap;
     // 输入 x_t
     const ix = cx, iy = padT - 14;
+    seqLayout.io.x[t] = { x: ix, y: iy, r: 8 };
     ctx.beginPath(); ctx.arc(ix, iy, 8, 0, 7);
-    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#22c55e'; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'x' + t) ? 2.5 : 1.5; ctx.strokeStyle = '#22c55e'; ctx.stroke();
     ctx.fillStyle = '#166534'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('x' + sub(t), ix, iy);
     // x → 单元 连线
@@ -211,8 +212,9 @@ function drawSeq() {
     }
     // 输出 y_t
     const ox = cx, oy = H - padB + 12;
+    seqLayout.io.y[t] = { x: ox, y: oy, r: 8 };
     ctx.beginPath(); ctx.arc(ox, oy, 8, 0, 7);
-    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'y' + t) ? 2.5 : 1.5; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
     ctx.fillStyle = '#b45309'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('y' + sub(t), ox, oy);
     ctx.beginPath(); ctx.moveTo(cx, cy + cellR); ctx.lineTo(ox, oy - 8);
@@ -247,7 +249,7 @@ function drawGatedCell(cx, yy, R, t, j, actV, gates, gCol, gName) {
   const cache = seq.cache && seq.cache.gates[t];
   for (const g of gates) {
     let val = 0;
-    if (cache) { const arr = cache[g]; if (arr) val = arr[j]; }
+    if (cache) { const arr = cache[g] || (g === 'h' ? cache.hc : null); if (arr) val = arr[j]; }
     ctx.fillStyle = gCol[g];
     ctx.globalAlpha = Math.min(1, Math.abs(val) * 0.7 + 0.25);
     ctx.fillRect(gx, gy, gw, gh);
@@ -289,6 +291,8 @@ function edgePts(e) {
 function hitEdge(p) {
   let best = null, bd = 1e9;
   for (const e of net.edges) {
+    const a = net.getNode(e.from), b = net.getNode(e.to);
+    if (!a || !b) continue;
     const P = edgePts(e);
     let prev = P[0];
     for (let i = 1; i <= 24; i++) {                 // 沿曲线采样，比三段折线准
@@ -298,6 +302,7 @@ function hitEdge(p) {
       prev = cur;
     }
   }
+  if (!best) return null;
   return bd < 8 + Math.max(1, Math.abs(best.w) * 2.2) / 2 + 4 ? best : null;  // 命中半径随线宽
 }
 cv.addEventListener('mousedown', ev => {
@@ -308,6 +313,7 @@ cv.addEventListener('mousedown', ev => {
   if (ev.button === 2) return;                       // 右键交给 contextmenu
   if (mode === 'edit') {
     if (n) {
+      if (ev.shiftKey) { S.linking = { from: n.id, mx: p.x, my: p.y }; return; }
       if (n.locked) { edOpenNode(n, p.x, p.y); return; }
       S.dragging = n.id; S.dragMoved = false; S.downAt = { x: p.x, y: p.y };
       edOpenNode(n, p.x, p.y);
@@ -315,23 +321,42 @@ cv.addEventListener('mousedown', ev => {
       const e = hitEdge(p);
       if (e) { edOpenEdge(e, p.x, p.y); S.dragging = null; return; }
       edCloseAll(true);
-      S.linking = { from: null, mx: p.x, my: p.y };
-      const nn = hitNode(p); if (nn) S.linking.from = nn.id;
+      S.dragging = null;
     }
   } else { if (n) S.dragging = n.id; }
 });
 cv.addEventListener('mousemove', ev => {
   const p = getXY(ev);
   if (isSeq()) {
+    // 先命中 x_t / y_t 节点（画布上下边缘），再命中隐单元格子
+    let iok = null;
+    const io = seqLayout.io;
+    for (const t in io.x) { const q = io.x[t]; if (Math.hypot(q.x - p.x, q.y - p.y) < q.r + 4) { iok = 'x' + t; break; } }
+    if (!iok) for (const t in io.y) { const q = io.y[t]; if (Math.hypot(q.x - p.x, q.y - p.y) < q.r + 4) { iok = 'y' + t; break; } }
     let hk = null;
-    for (const c of (seqLayout.cells || [])) if (Math.hypot(c.x - p.x, c.y - p.y) < c.r + 3) { hk = c.t + '-' + c.j; break; }
-    S.hover = hk;
-    if (hk) { const [t, j] = hk.split('-').map(Number);
+    if (!iok) for (const c of (seqLayout.cells || [])) if (Math.hypot(c.x - p.x, c.y - p.y) < c.r + 3) { hk = c.t + '-' + c.j; break; }
+    S.hover = iok || hk;
+    if (iok) {
+      const t = +iok.slice(1), sm = seq.samples && seq.samples[seq.si || 0];
+      if (!sm) { showTip(`<b>${iok === 'x' ? '输入' : '输出'}节点</b>\n暂无数据`, p.x, p.y); }
+      else {
+        const start = sm.start || 0;
+        if (iok[0] === 'x') {
+          const xv = sm.x[t] ? sm.x[t][0] : null;
+          showTip(`<b>输入 x${sub(t)}</b> · t=${t}（序列第 ${start + t} 位）\n值 = ${xv == null ? '—' : xv.toFixed(4)}`, p.x, p.y);
+        } else {
+          const pv = seq.cache && seq.cache.ys && seq.cache.ys[t] ? seq.cache.ys[t][0] : null;
+          const tv = sm.y[t] ? sm.y[t][0] : null;
+          const extra = seq.task === 'next' ? `（用于预测 x${sub(start + t + 1)}）` : '';
+          showTip(`<b>输出 y${sub(t)}</b> · t=${t}${extra}\n模型预测 = ${pv == null ? '—' : pv.toFixed(4)}\n目标值 = ${tv == null ? '—' : tv.toFixed(4)}`, p.x, p.y);
+        }
+      }
+    } else if (hk) { const [t, j] = hk.split('-').map(Number);
       const cell = seq.cache && seq.cache.hs && seq.cache.hs[t + 1];
       const g = seq.cache && seq.cache.gates && seq.cache.gates[t];
-      let txt = `<b>${({ rnn: 'RNN', lstm: 'LSTM', gru: 'GRU' })[seq.kind]} 单元</b>　时间步 t=${t} · 第 ${j + 1} 个隐单元\\n激活 h=${cell ? cell[j].toFixed(4) : '—'}`;
-      if (g) { const nm = { i: '输入门', f: '遗忘门', g: '候选状态', o: '输出门', z: '更新门', r: '重置门', h: '候选' };
-        txt += '\n' + Object.keys(g).map(k => `${nm[k] || k}=${g[k][j].toFixed(3)}`).join('　'); }
+      let txt = `<b>${({ rnn: 'RNN', lstm: 'LSTM', gru: 'GRU' })[seq.kind]} 单元</b> 时间步 t=${t} · 第 ${j + 1} 个隐单元\n激活 h=${cell ? cell[j].toFixed(4) : '—'}`;
+      const nm = { i: '输入门', f: '遗忘门', g: '候选状态', o: '输出门', z: '更新门', r: '重置门', h: '候选', hc: '候选' };
+      if (g) txt += '\n' + Object.keys(g).filter(k => nm[k]).map(k => `${nm[k]}=${g[k][j].toFixed(3)}`).join('　');
       showTip(txt, p.x, p.y);
     } else hideTip();
     drawAll(); return;
@@ -339,7 +364,6 @@ cv.addEventListener('mousemove', ev => {
   const hn = hitNode(p); const he = hn ? null : hitEdge(p);
   S.selEdge = he ? he.id : (ED.card && ED.card.kind === 'edge' ? ED.card.id : null);
   S.hover = hn ? hn.id : (he ? 'e' + he.id : null);
-  S.selEdge = he ? he.id : (ED.card && ED.card.kind === 'edge' ? ED.card.id : null);
   if (S.dragging != null) {
     const n = net.getNode(S.dragging);
     if (n) {
@@ -355,14 +379,16 @@ cv.addEventListener('mouseup', ev => {
   const p = getXY(ev);
   if (S.linking) {
     const n = hitNode(p);
-    if (n && n.id !== S.linking.from) net.connect(S.linking.from, n.id);
+    if (n && S.linking.from != null && n.id !== S.linking.from) {
+      if (!net.connect(S.linking.from, n.id)) toast('无法连接：已存在、方向不合法或会形成环');
+    }
     S.linking = null;
   }
-  if (S.dragging != null && !S.dragMoved && ED.card && ED.card.kind === 'node') { /* 单击已开卡 */ }
   S.dragging = null; S.dragMoved = false; drawAll();
 });
 cv.addEventListener('contextmenu', ev => {
   ev.preventDefault();
+  if (isSeq()) return;
   edCloseAll();
   const p = getXY(ev);
   const e = hitEdge(p);
@@ -377,7 +403,7 @@ cv.addEventListener('contextmenu', ev => {
 });
 // 双击空白处新增隐藏节点
 cv.addEventListener('dblclick', ev => {
-  if (mode !== 'edit') return;
+  if (mode !== 'edit' || isSeq()) return;
   const p = getXY(ev);
   const dn = hitNode(p);
   if (dn) { startRename(dn); return; }
@@ -390,26 +416,32 @@ cv.addEventListener('dblclick', ev => {
 function edPlace(card) {
   const box = document.getElementById('ed-layer');
   let el = box.querySelector('.ed-card');
-  if (!el) { el = document.createElement('div'); el.innerHTML = card.html; el = el.firstChild; box.appendChild(el); }
-  else el.outerHTML = card.html;
-  el = box.querySelector('.ed-card');
+  if (!el || el._card !== card) {
+    // 只在卡片对象变化（打开新卡/提交修改）时重建 DOM；同一张卡重绘只移动位置，避免打断输入或滑块拖动
+    const tmp = document.createElement('div');
+    tmp.innerHTML = card.html;
+    const fresh = tmp.firstChild;
+    fresh._card = card;
+    if (el) el.replaceWith(fresh); else box.appendChild(fresh);
+    fresh.addEventListener('mousedown', e => e.stopPropagation());
+    fresh.onclick = ev => {
+      const t = ev.target.closest('[data-act]'); if (!t) return;
+      const a = t.dataset.act;
+      if (a === 'close') { edCloseAll(); return; }
+      if (t.tagName === 'INPUT' && t.type === 'checkbox') { edApply(card, a, t.checked); return; }
+      if (t.tagName === 'BUTTON' || t.classList.contains('ed-wb')) { edApply(card, a); return; }
+    };
+    fresh.onchange = ev => { const t = ev.target.closest('[data-act]'); if (t && t.tagName !== 'BUTTON') edApply(card, t.dataset.act, t.value); };
+    fresh.oninput = ev => { const t = ev.target.closest('[data-act="wrange"]');
+      if (t) { const c = card.kind === 'edge' && net.edges.find(x => x.id === card.id); if (c) { c.w = +t.value; _drawAll(); }
+               const num = fresh.querySelector('input[data-act="w"]'); if (num) num.value = (+t.value).toFixed(2); } };
+    fresh.onkeydown = ev => { if (ev.key === 'Enter') ev.target.blur(); if (ev.key === 'Escape') edCloseAll(); ev.stopPropagation(); };
+    el = fresh;
+  }
   const r = cv.getBoundingClientRect();
   const W = el.offsetWidth || 190, Hh = el.offsetHeight || 150;
   let x = Math.min(Math.max(6, card.x), r.width - W - 6), y = Math.min(Math.max(6, card.y), r.height - Hh - 6);
   el.style.left = x + 'px'; el.style.top = y + 'px';
-  el.addEventListener('mousedown', e => e.stopPropagation());
-  el.onclick = ev => {
-    const t = ev.target.closest('[data-act]'); if (!t) return;
-    const a = t.dataset.act;
-    if (a === 'close') { edCloseAll(); return; }
-    if (t.tagName === 'INPUT' && t.type === 'checkbox') { edApply(card, a, t.checked); return; }
-    if (t.tagName === 'BUTTON' || t.classList.contains('ed-wb')) { edApply(card, a); return; }
-  };
-  el.onchange = ev => { const t = ev.target.closest('[data-act]'); if (t && t.tagName !== 'BUTTON') edApply(card, t.dataset.act, t.value); };
-  el.oninput = ev => { const t = ev.target.closest('[data-act="wrange"]');
-    if (t) { const c = card.kind === 'edge' && net.edges.find(x => x.id === card.id); if (c) { c.w = +t.value; drawAll(); }
-             const num = el.querySelector('input[data-act="w"]'); if (num) num.value = (+t.value).toFixed(2); } };
-  el.onkeydown = ev => { if (ev.key === 'Enter') ev.target.blur(); if (ev.key === 'Escape') edCloseAll(); ev.stopPropagation(); };
 }
 function renderEditor() {
   const box = document.getElementById('ed-layer');
@@ -421,7 +453,13 @@ function renderEditor() {
     menu.innerHTML = ED.ctx.items.map((it, i) => `<div class="${it.s || ''} ${it.d ? 'danger' : ''}" data-i="${i}">${it.t}</div>`).join('');
     const r = cv.getBoundingClientRect();
     menu.style.left = Math.min(ED.ctx.x, r.width - 150) + 'px'; menu.style.top = Math.min(ED.ctx.y, r.height - ED.ctx.items.length * 26 - 8) + 'px';
-    menu.onclick = ev => { const d = ev.target.closest('[data-i]'); if (!d) return; const it = ED.ctx.items[+d.dataset.i]; if (it.a) { it.a(); edCloseAll(); } };
+    menu.onclick = ev => {
+      const d = ev.target.closest('[data-i]'); if (!d) return;
+      const it = ED.ctx.items[+d.dataset.i];
+      ED.ctx = null;                       // 只关闭菜单，保留动作可能新打开的卡片（如重命名/编辑）
+      if (it.a) it.a();
+      drawAll();
+    };
     box.appendChild(menu);
   } else if (menu) menu.remove();
   let tip = box.querySelector('.ed-tip');
@@ -447,20 +485,34 @@ function targetFn(name, x) {
     case 'twosines': return Math.sin(x * 2) + 0.5 * Math.sin(x * 6);
   }
 }
+function syncDataControls() {
+  const task = document.getElementById('data-task');
+  const seqOnly = ['next', 'sine'];
+  [...task.options].forEach(o => { o.disabled = isSeq() ? !seqOnly.includes(o.value) : seqOnly.includes(o.value); });
+  if (isSeq() && !seqOnly.includes(task.value)) task.value = 'sine';
+  if (!isSeq() && seqOnly.includes(task.value)) task.value = task.dataset.prev || 'regression';
+  const v = task.value;
+  document.getElementById('row-fn').style.display = (v === 'regression' || v === 'sine') ? 'flex' : 'none';
+  document.getElementById('row-noise').style.display = (v === 'binary') ? 'none' : 'flex';
+  data.task = v;
+}
 function genData() {
+  syncDataControls();
+  SIG.probe = null;
   const n = +document.getElementById('data-n').value;
   const fn = document.getElementById('data-fn').value;
   const noise = +document.getElementById('data-noise').value;
   const task = document.getElementById('data-task').value;
+  data.task = task;
   data.xs = []; data.ys = [];
   if (isSeq()) {
     data.inDim = 1; data.outDim = 1;
     data.nSeq = Math.max(1, Math.round(n / 20));
     if (task === 'next') {
-      // 一条长序列：用函数值演化 x_{t+1}=f(x_t) 或 sin 步进
+      // 一条长序列：x_{t+1} = sin(2 x_t) + 噪声
       let v = 0.3;
       for (let i = 0; i < Math.max(40, n); i++) {
-        const nx = Math.sin(v * 2) + randn() * noise * 0.3;
+        const nx = Math.sin(v * 2) + randn() * noise;
         data.xs.push([v]); data.ys.push([nx]); v = nx;
       }
     } else {
@@ -491,26 +543,49 @@ function genData() {
       data.xs.push([x1, x2]); data.ys.push([label]);
     }
   }
-  data.task = task;
-  // 若网络输入输出维度不匹配，提示重建
+  // 若网络输入输出维度不匹配，按数据重建（空网络静默建立，不弹提示）
   const ins = net.inputs().length, outs = net.outputs().length;
   if (ins !== data.inDim || outs !== data.outDim) {
-    toast(`数据维度(${data.inDim}→${data.outDim})与网络(${ins}→${outs})不一致，已按数据重建`);
+    if (ins || outs) toast(`数据维度(${data.inDim}→${data.outDim})与网络(${ins}→${outs})不一致，已按数据重建`);
     buildNetwork();
   }
   drawSignal();
 }
 function parseCSV(text) {
-  const lines = text.trim().split(/\r?\n/);
-  data.xs = []; data.ys = [];
-  const rows = lines.map(l => l.split(/[,\t]/).map(Number).filter(v => !isNaN(v)));
-  const outDim = 1;
-  const inDim = rows[0].length - outDim;
+  SIG.probe = null;
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+  const isNum = s => s !== '' && Number.isFinite(Number(s));
+  if (!lines.length) { toast('CSV 为空，导入失败'); return; }
+  const raw = lines.map(l => l.split(/[,\t]/).map(s => s.trim()));
+  const numericRow = r => r.every(isNum);
+  let start = 0;
+  // 首行含非数字单元格时视为表头；表头之后必须全是数字
+  if (!numericRow(raw[0])) {
+    if (raw.length > 1 && raw.slice(1).every(numericRow)) start = 1;
+    else { toast('CSV 含非数字内容，导入失败'); return; }
+  }
+  const rows = raw.slice(start);
+  if (!rows.length) { toast('CSV 没有数据行，导入失败'); return; }
+  const width = rows[0].length;
+  if (width < 2) { toast('CSV 每行至少需要 2 列（特征 + 目标）'); return; }
+  if (!rows.every(numericRow)) { toast('CSV 含非数字内容，导入失败'); return; }
+  if (!rows.every(r => r.length === width)) { toast('CSV 各行列数不一致，导入失败'); return; }
+  if (isSeq() && width !== 2) { toast('序列模式仅支持 2 列 CSV（x,y）'); return; }
+  const nums = rows.map(r => r.map(Number));
+  const outDim = 1, inDim = width - outDim;
+  data.xs = nums.map(r => r.slice(0, inDim));
+  data.ys = nums.map(r => r.slice(inDim));
   data.inDim = inDim; data.outDim = outDim;
-  for (const r of rows) { data.xs.push(r.slice(0, inDim)); data.ys.push(r.slice(inDim)); }
+  if (isSeq()) {
+    data.task = document.getElementById('data-task').value;
+    data.nSeq = 0;                      // 导入数据视为单条连续序列，逐点滑窗
+    if (seq) buildNetwork();
+    toast(`导入 ${rows.length} 条 · ${data.inDim}→${data.outDim}`);
+    drawSignal(); return;
+  }
   data.task = 'regression';
-  if (isSeq()) { if (seq) { buildNetwork(); } drawSignal(); return; }
   document.getElementById('data-task').value = 'regression';
+  syncDataControls();
   toast(`导入 ${rows.length} 条 · ${data.inDim}→${data.outDim}`);
   if (net.inputs().length !== data.inDim || net.outputs().length !== data.outDim) buildNetwork();
   drawSignal();
@@ -518,11 +593,11 @@ function parseCSV(text) {
 
 /* ================= 网络构建 ================= */
 function buildNetwork() {
+  SIG.probe = null;
   if (isSeq()) {
     const H = Math.max(1, +(document.getElementById('arch-hidden').value.split(',')[0] || 4));
-    document.getElementById('arch-hidden').value = H;
     seq = new SeqNet(netType);
-    seq.build(data.inDim || 1, H, data.outDim || 1, 'tanh');
+    seq.build(data.inDim || 1, H, data.outDim || 1);
     seq.T = Math.max(2, Math.min(30, +document.getElementById('seq-T').value || 8));
     net = seq;                                        // 统一引用，绘制/训练走 seq
     if (data.xs.length) makeSeqSamples();
@@ -531,7 +606,12 @@ function buildNetwork() {
   }
   const hidden = document.getElementById('arch-hidden').value.split(',').map(s => +s.trim()).filter(n => n > 0);
   const act = document.getElementById('arch-act').value;
-  const outAct = document.getElementById('arch-outact').value;
+  const outSel = document.getElementById('arch-outact');
+  let outAct = outSel.value;
+  if (outAct === 'softmax' && (data.outDim || 0) < 2) {
+    toast('Softmax 输出至少需要 2 个输出节点，已改用 Linear');
+    outAct = 'linear'; outSel.value = 'linear';
+  }
   net.buildFromArch(data.inDim, hidden, data.outDim, act, outAct);
   autoLayout(); drawAll();
 }
@@ -551,20 +631,22 @@ function makeSeqSamples() {
     for (let s = 0; s + T < flat.length; s++) {
       seq.samples.push({
         x: flat.slice(s, s + T).map(v => [v]),
-        y: tgt.slice(s + 1, s + T + 1).map(v => [v])
+        y: tgt.slice(s + 1, s + T + 1).map(v => [v]),
+        start: s
       });
     }
   } else {
-    // sine-wave：每一段是独立序列，预测同一段的逐点值
-    const per = Math.max(4, Math.floor(flat.length / Math.max(1, data.nSeq || 1)));
+    // sine-wave：每一段是独立序列，预测同一段的逐点值；导入的单条序列逐点滑窗
+    const per = data.nSeq ? Math.max(4, Math.floor(flat.length / Math.max(1, data.nSeq))) : 1;
     for (let s = 0; s + T <= flat.length; s += per) {
       seq.samples.push({
         x: flat.slice(s, s + T).map(v => [v]),
-        y: tgt.slice(s, s + T).map(v => [v])
+        y: tgt.slice(s, s + T).map(v => [v]),
+        start: s
       });
     }
   }
-  if (!seq.samples.length) seq.samples.push({ x: Array.from({ length: T }, () => [0]), y: Array.from({ length: T }, () => [0]) });
+  if (!seq.samples.length) seq.samples.push({ x: Array.from({ length: T }, () => [0]), y: Array.from({ length: T }, () => [0]), start: 0 });
   seq.si = 0;
 }
 
@@ -582,57 +664,80 @@ function oneEpoch(lr) {
     }
     return total / Math.max(1, Ss.length);
   }
+  if (isSeq()) return 0;
   const N = data.xs.length;
+  if (!N || !net.outputs().length) return 0;
   const batchSize = +document.getElementById('tr-batch').value;
   const bs = batchSize === 0 ? N : batchSize;
-  let total = 0, cnt = 0;
+  let totalLoss = 0, totalN = 0;
   const idx = [...Array(N).keys()];
   for (let i = N - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[idx[i], idx[j]] = [idx[j], idx[i]]; }
-  const lossType = (data.task === 'binary' && net.outputs()[0].act === 'softmax') ? 'ce' : 'mse';
+  const outs = net.outputs();
+  const isSm = outs.length >= 2 && outs.every(o => o.act === 'softmax');
+  const lossType = (data.task === 'binary' && isSm) ? 'ce' : 'mse';
   for (let b = 0; b < N; b += bs) {
-    let s = 0;
     const slice = idx.slice(b, b + bs);
+    net.clearAccum();
+    let s = 0;
     for (const i of slice) {
       net.forward(data.xs[i]);
-      s += net.backward(data.ys[i], lr, lossType);
+      s += net.accumulateGrad(data.ys[i], lossType);
     }
-    total += s / slice.length; cnt++;
+    net.applyAccumGrad(lr, slice.length);
+    totalLoss += s; totalN += slice.length;
   }
-  return total / Math.max(1, cnt);
+  return totalLoss / Math.max(1, totalN);
 }
 async function train() {
   if (training) return;
   if (!data.xs.length) { toast('请先生成或导入数据'); return; }
+  if (isSeq() && (!seq || !seq.samples || !seq.samples.length)) { toast('请先生成或导入序列数据'); return; }
+  if (!isSeq() && (!net.inputs().length || !net.outputs().length)) { toast('网络为空，请先生成或补全网络'); return; }
   training = true; stopFlag = false;
+  SIG.probe = null;
   const epochs = +document.getElementById('tr-epochs').value;
   const lr = +document.getElementById('tr-lr').value;
   lossHistory = [];
   setMode('run');
-  for (let e = 0; e < epochs && !stopFlag; e++) {
-    const loss = oneEpoch(lr);
-    lossHistory.push(loss);
-    document.getElementById('stat-epoch').textContent = `epoch ${e + 1}/${epochs}`;
-    document.getElementById('stat-loss').textContent = `loss ${loss.toFixed(4)}`;
-    if (e % 2 === 0) { drawLoss(); drawAll(); drawSignal(); await sleep(0); }
+  const drawEvery = Math.max(1, Math.ceil(epochs / 100));
+  try {
+    for (let e = 0; e < epochs && !stopFlag; e++) {
+      const loss = oneEpoch(lr);
+      lossHistory.push(loss);
+      document.getElementById('stat-epoch').textContent = `epoch ${e + 1}/${epochs}`;
+      document.getElementById('stat-loss').textContent = `loss ${loss.toFixed(4)}`;
+      if (e % drawEvery === 0 || e === epochs - 1) { drawLoss(); drawAll(); drawSignal(); await sleep(0); }
+    }
+  } catch (err) {
+    console.error(err);
+    toast('训练出错：' + err.message);
+  } finally {
+    training = false;
+    drawLoss(); drawAll(); drawSignal();
   }
-  training = false;
-  drawAll(); drawSignal();
 }
-function sleep(ms) { return new Promise(r => requestAnimationFrame(() => setTimeout(r, ms))); }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms || 0)); }
 
 /* ================= 图表：误差曲线 ================= */
+function minMax(arr) {
+  let mn = Infinity, mx = -Infinity;
+  for (const v of arr) { if (v < mn) mn = v; if (v > mx) mx = v; }
+  return { mn, mx };
+}
 function drawLoss() {
   const W = cvLoss._w, H = cvLoss._h;
   ctxL.clearRect(0, 0, W, H);
   if (lossHistory.length < 1) return;
-  const mx = Math.max(...lossHistory), mn = Math.min(...lossHistory);
-  const pad = 8, rng = Math.max(1e-6, mx - mn);
+  const { mn, mx } = minMax(lossHistory);
+  const pad = 8, rng = Math.max(1e-6, mx - mn), n = lossHistory.length;
+  const stride = Math.max(1, Math.ceil(n / 600));   // 点太多时等距抽样，避免每帧 O(N²)
+  const idxs = [];
+  for (let i = 0; i < n; i += stride) idxs.push(i);
+  if (idxs[idxs.length - 1] !== n - 1) idxs.push(n - 1);
+  const xOf = i => pad + i / Math.max(1, n - 1) * (W - 2 * pad);
+  const yOf = v => H - pad - (v - mn) / rng * (H - 2 * pad);
   ctxL.beginPath();
-  lossHistory.forEach((v, i) => {
-    const x = pad + i / Math.max(1, lossHistory.length - 1) * (W - 2 * pad);
-    const y = H - pad - (v - mn) / rng * (H - 2 * pad);
-    i ? ctxL.lineTo(x, y) : ctxL.moveTo(x, y);
-  });
+  idxs.forEach((i, k) => { const x = xOf(i), y = yOf(lossHistory[i]); k ? ctxL.lineTo(x, y) : ctxL.moveTo(x, y); });
   ctxL.strokeStyle = '#2563eb'; ctxL.lineWidth = 1.5; ctxL.stroke();
   ctxL.fillStyle = '#71717a'; ctxL.font = '10px sans-serif'; ctxL.textAlign = 'left';
   ctxL.fillText('max ' + mx.toFixed(3), pad, 12);
@@ -642,7 +747,8 @@ function drawLoss() {
 const SIG = { curves: [], sel: null, hover: null, probe: null };
 const SIG_COLORS = { pred: '#f59e0b', real: '#22c55e', raw: '#22c55e' };
 const SIG_NAMES = { pred: '预测曲线', real: '真实值', raw: '原始序列' };
-function sigReset() { SIG.curves.length = 0; SIG.probe = null; }
+function sigReset() { SIG.curves.length = 0; }   // 探针保留；数据集/权重变化处显式清空 SIG.probe
+function sigPrune() { if (SIG.sel && !SIG.curves.some(c => c.key === SIG.sel)) { SIG.sel = null; SIG.probe = null; } }
 function sigAdd(key, pts, meta) { if (pts.length >= 2) SIG.curves.push({ key, pts, meta: meta || {} }); }
 function sigHit(p) {
   let best = null, bd = 8;
@@ -677,13 +783,14 @@ function drawSignal() {
   sigReset();
   const W = cvSig._w, H = cvSig._h;
   ctxS.clearRect(0, 0, W, H);
-  if (isSeq() && seq) { drawSeqSignal(); return; }
+  if (isSeq()) { if (seq) drawSeqSignal(); return; }
   if (!data.xs.length) return;
   const pad = 10;
-  // 收集范围
+  // 收集范围（循环求最值，避免数据量大时展开运算符爆栈）
   const allX = data.xs.map(r => r[0]), allY = data.ys.map(r => r[0]);
-  let xmin = Math.min(...allX), xmax = Math.max(...allX);
-  let ymin = Math.min(...allY), ymax = Math.max(...allY);
+  const mmX = minMax(allX), mmY = minMax(allY);
+  let xmin = mmX.mn, xmax = mmX.mx;
+  let ymin = mmY.mn, ymax = mmY.mx;
   const pad2 = (ymax - ymin) * 0.15 || 0.5; ymin -= pad2; ymax += pad2;
   const sx = v => pad + (v - xmin) / Math.max(1e-6, xmax - xmin) * (W - 2 * pad);
   const sy = v => H - pad - (v - ymin) / Math.max(1e-6, ymax - ymin) * (H - 2 * pad);
@@ -698,10 +805,14 @@ function drawSignal() {
   // 预测曲线（一维输入时）
   if (data.inDim === 1 && net.inputs().length === 1) {
     const steps = 60, pts = [];
+    // 扫描前保存节点状态，扫描后恢复，避免把 xmax 处激活值留在画布上
+    const saved = net.nodes.map(n => ({ v: n.v, z: n.z }));
     for (let i = 0; i <= steps; i++) {
       const x = xmin + (xmax - xmin) * i / steps;
-      pts.push({ x: sx(x), y: sy(net.forward([x])[0]), vx: x, vy: net.forward([x])[0] });
+      const y = net.forward([x])[0];
+      pts.push({ x: sx(x), y: sy(y), vx: x, vy: y });
     }
+    net.nodes.forEach((n, i) => { n.v = saved[i].v; n.z = saved[i].z; });
     sigAdd('pred', pts);
     ctxS.beginPath(); pts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
     sigStroke('pred', 2);
@@ -724,48 +835,59 @@ function drawSignal() {
         `输入 [${cur.map(v => v.toFixed(2))}] → 预测 [${pred.map(v => v.toFixed(3))}] · 真实 [${data.ys[Math.floor(data.xs.length / 2)].map(v => v.toFixed(2))}]<span class="sig-tip">点击图框内曲线可选中</span>${s}`;
     }
   }
+  sigPrune();
   drawSigProbe();
+  _drawAll();     // 用当前样本的激活值刷新主画布，和 pred-info 保持一致
 }
 
-/* 序列模式的信号图：显示当前序列窗口的真实值与预测 */
+/* 序列模式的信号图：显示当前序列窗口的真实值与预测（与原始序列同一时间轴） */
 function drawSeqSignal() {
   const W = cvSig._w, H = cvSig._h;
   ctxS.clearRect(0, 0, W, H);
   const sm = seq.samples && seq.samples[seq.si || 0];
   if (!sm) { ctxS.fillStyle = '#a1a1aa'; ctxS.font = '10px sans-serif'; ctxS.fillText('数据太短，请增加样本数或减小时间步', 10, H / 2); return; }
   const T = sm.x.length;
-  const flat = seq.series || [];
-  // 展示整条序列的真实曲线，高亮当前窗口
-  const allY = flat.length ? flat : sm.x.map(r => r[0]);
-  let ymin = Math.min(...allY), ymax = Math.max(...allY);
+  const series = (seq.targetSeries && seq.targetSeries.length) ? seq.targetSeries : (seq.series || []);
+  const N = Math.max(1, series.length - 1);
+  const sxIdx = i => 10 + Math.max(0, Math.min(N, i)) / N * (W - 20);
+  // 前向当前窗口（存缓存供主画布显示激活/门控）
+  seq.resetState();
+  const pred = seq.forwardSeq(sm.x, true);
+  const mmY = minMax(series.concat(sm.y.map(r => r[0]), pred.map(r => r[0])));
+  let ymin = mmY.mn, ymax = mmY.mx;
   const p2 = (ymax - ymin) * 0.15 || 0.5; ymin -= p2; ymax += p2;
-  const N = Math.max(1, flat.length - 1);
-  const sx = i => 10 + (T - 1 ? (i / (T - 1)) : 0) * (W - 20);
   const sy = v => H - 8 - (v - ymin) / Math.max(1e-6, ymax - ymin) * (H - 16);
-  ctxS.strokeStyle = '#e4e4e7'; ctxS.beginPath(); ctxS.moveTo(10, sy(0)); ctxS.lineTo(W - 10, sy(0)); ctxS.stroke();
-  if (flat.length > 1) {
-    ctxS.beginPath();
-    const rpts = flat.map((v, i) => ({ x: 10 + i / N * (W - 20), y: sy(v), i }));
+  const start = sm.start || 0;
+  // 目标序列（next: x_t → x_{t+1}，预测值对齐 t+1；sine: 对齐同一时刻）
+  const tgtIdx = i => seq.task === 'next' ? start + 1 + i : start + i;
+  // 高亮当前窗口
+  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
+  ctxS.fillStyle = 'rgba(99,102,241,.08)';
+  ctxS.fillRect(Math.min(winLo, winHi), 4, Math.max(2, Math.abs(winHi - winLo)), H - 8);
+  ctxS.strokeStyle = '#e4e4e7'; ctxS.lineWidth = 1;
+  ctxS.beginPath(); ctxS.moveTo(10, sy(0)); ctxS.lineTo(W - 10, sy(0)); ctxS.stroke();
+  if (series.length > 1) {
+    const rpts = series.map((v, i) => ({ x: sxIdx(i), y: sy(v), i, vx: i, vy: v }));
     sigAdd('raw', rpts);
     ctxS.beginPath(); rpts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
     if (SIG.sel === 'raw' || SIG.hover === 'raw') sigStroke('raw', 1);
     else { ctxS.strokeStyle = 'rgba(34,197,94,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
   }
-  seq.resetState();
-  const pred = seq.forwardSeq(sm.x, mode === 'run');
-  const ppts = pred.map((y, i) => ({ x: sx(i), y: sy(y[0]), i, vy: y[0] }));
+  const ppts = pred.map((y, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: sy(y[0]), i: idx, vx: idx, vy: y[0] }; });
   sigAdd('pred', ppts);
   ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
   sigStroke('pred', 2);
   ctxS.fillStyle = 'rgba(34,197,94,.9)';
-  sm.y.forEach((y, i) => { ctxS.beginPath(); ctxS.arc(sx(i), sy(y[0]), 2, 0, 7); ctxS.fill(); });
+  sm.y.forEach((y, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), sy(y[0]), 2, 0, 7); ctxS.fill(); });
   const last = T - 1;
   if (!SIG.probe) {
     const s = SIG.sel ? `　｜ 已选：${SIG_NAMES[SIG.sel] || SIG.sel}（Esc 取消）` : '';
     document.getElementById('pred-info').innerHTML =
       `窗口#${(seq.si || 0) + 1}/${seq.samples.length} · 预测 x${sub(last + 1)}=${pred[last][0].toFixed(3)} · 真实=${sm.y[last][0].toFixed(3)}<span class="sig-tip">点击图框内曲线可选中</span>${s}`;
   }
+  sigPrune();
   drawSigProbe();
+  _drawAll();
 }
 /* 探针：选中曲线后在鼠标处画竖线与数值 */
 function drawSigProbe() {
@@ -792,7 +914,7 @@ function sigProbeAt(hit, px) {
   const i = Math.round(hit.t), q = c.pts[Math.max(0, Math.min(c.pts.length - 1, i))];
   return { key: hit.key, x: px, y: q.y, vx: q.vx, vy: q.vy, idx: q.i };
 }
-function seqStepFwd() { if (seq && seq.samples && seq.samples.length) { seq.si = ((seq.si || 0) + 1) % seq.samples.length; drawAll(); drawSignal(); } }
+function seqStepFwd() { if (seq && seq.samples && seq.samples.length) { seq.si = ((seq.si || 0) + 1) % seq.samples.length; SIG.probe = null; drawSignal(); drawAll(); } }
 
 /* ---- 信号图交互：悬停高亮 / 点击选中 / 选中后拖动查看数值 ---- */
 function sigPos(ev) {
@@ -831,9 +953,6 @@ cvSig.addEventListener('mousedown', ev => {
   drawSignal();
 });
 window.addEventListener('mouseup', () => { sigDrag = false; });
-/* 信号图选中曲线时，主画布的单击清空应跳过 */
-const _edCloseAll = edCloseAll;
-edCloseAll = function (fromMain) { if (fromMain !== true && SIG.sel) return; _edCloseAll(); };
 cvSig.addEventListener('dblclick', ev => { SIG.sel = null; SIG.probe = null; drawSignal(); ev.preventDefault(); });
 document.addEventListener('keydown', ev => {
   if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT' || ev.target.tagName === 'TEXTAREA') return;
@@ -845,7 +964,7 @@ function setMode(m) {
   mode = m;
   document.getElementById('btn-mode-edit').classList.toggle('active', m === 'edit');
   document.getElementById('btn-mode-run').classList.toggle('active', m === 'run');
-  document.getElementById('canvas-hint').style.display = m === 'edit' ? 'block' : 'none';
+  document.getElementById('canvas-hint').style.display = (m === 'edit' && !isSeq()) ? 'block' : 'none';
   if (m === 'run') {
     if (isSeq() && seq) { if (seq.samples && seq.samples.length) { seq.resetState(); seq.forwardSeq(seq.samples[seq.si || 0].x, true); } }
     else if (data.xs.length) net.forward(data.xs[0]);
@@ -858,31 +977,43 @@ const TYPE_HINT = {
   lstm: 'LSTM：输入门/遗忘门/输出门 + 记忆单元，缓解长程梯度消失。',
   gru: 'GRU：更新门 z + 重置门 r，结构更轻，效果常与 LSTM 相当。'
 };
+let mlpHidden = '4,3', seqHidden = '4';
 function setNetType(t) {
+  if (t === netType) return;
+  const wasSeq = isSeq();
   netType = t;
   document.querySelectorAll('.typebtn').forEach(b => b.classList.toggle('active', b.dataset.type === t));
   document.getElementById('type-hint').textContent = TYPE_HINT[t];
   const s = isSeq();
   document.getElementById('row-hidden').querySelector('label').textContent = s ? '循环单元数' : '隐藏层配置';
   document.getElementById('row-act').style.display = s ? 'none' : 'flex';
+  document.getElementById('row-outact').style.display = s ? 'none' : 'flex';
   document.getElementById('row-seq').style.display = s ? 'flex' : 'none';
+  document.getElementById('row-batch').style.display = s ? 'none' : 'flex';
   document.getElementById('seq-hint').style.display = s ? 'block' : 'none';
   document.getElementById('canvas-hint').style.display = (mode === 'edit' && !s) ? 'block' : 'none';
+  document.getElementById('btn-seq-next').style.display = s ? '' : 'none';
+  // 前馈隐藏层配置（如 4,3）和序列循环单元数分开保存，互不覆盖
+  if (s !== wasSeq) {
+    const hin = document.getElementById('arch-hidden');
+    if (s) { mlpHidden = hin.value; hin.value = seqHidden; }
+    else { seqHidden = hin.value; hin.value = mlpHidden; }
+  }
   const task = document.getElementById('data-task');
   if (s) {
     if (task.value !== 'next' && task.value !== 'sine') { task.dataset.prev = task.value; task.value = 'sine'; }
   } else if (task.value === 'next' || task.value === 'sine') { task.value = task.dataset.prev || 'regression'; }
-  data.task = task.value;
-  if (s) {
-    if (!seq) seq = new SeqNet(t);
-    seq.kind = t; seq.build(data.inDim || 1, +(document.getElementById('arch-hidden').value.split(',')[0] || 4), data.outDim || 1, 'tanh');
-    net = seq; buildNetwork();
+  syncDataControls();
+  lossHistory = [];
+  if (s && wasSeq) {
+    buildNetwork();                       // 保留已导入/生成的数据，仅切换循环单元类型
   } else {
-    seq = null;
-    net = new Net();
-    buildNetwork(); autoLayout && autoLayout();
+    seq = s ? new SeqNet(t) : null;
+    net = s ? seq : new Net();
+    genData();                            // 按新类型生成匹配数据；空网络自动按数据维度建网并布局
   }
-  lossHistory = []; drawLoss(); drawAll(); drawSignal();
+  if (ED.card || ED.ctx) edCloseAll(true);
+  drawLoss(); drawAll(); drawSignal();
 }
 function toast(msg) {
   const t = document.createElement('div');
@@ -895,9 +1026,17 @@ function toast(msg) {
 /* ================= 事件绑定 ================= */
 document.getElementById('btn-mode-edit').onclick = () => setMode('edit');
 document.getElementById('btn-mode-run').onclick = () => setMode('run');
-document.getElementById('btn-auto').onclick = () => { autoLayout(); drawAll(); };
-document.getElementById('btn-clear').onclick = () => { net.nodes = []; net.edges = []; net._id = 1; drawAll(); };
+document.getElementById('btn-auto').onclick = () => {
+  if (isSeq()) { toast('序列模型由参数决定结构，无需自动布局'); return; }
+  autoLayout(); drawAll();
+};
+document.getElementById('btn-clear').onclick = () => {
+  if (isSeq()) { toast('序列模型由参数决定结构，无法手动清空'); return; }
+  net.nodes = []; net.edges = []; net._id = 1;
+  if (ED.card || ED.ctx) edCloseAll(true); else drawAll();
+};
 document.getElementById('btn-example').onclick = () => {
+  if (isSeq()) { toast('示例网络仅适用于前馈模型'); return; }
   document.getElementById('arch-hidden').value = '4,3';
   document.getElementById('arch-act').value = 'tanh';
   document.getElementById('arch-outact').value = 'linear';
@@ -905,6 +1044,8 @@ document.getElementById('btn-example').onclick = () => {
 };
 document.getElementById('btn-build').onclick = buildNetwork;
 document.getElementById('btn-gen').onclick = genData;
+document.getElementById('btn-seq-next').onclick = seqStepFwd;
+document.getElementById('data-task').onchange = () => { syncDataControls(); genData(); };
 document.getElementById('btn-import').onclick = () => document.getElementById('file-input').click();
 document.getElementById('file-input').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
@@ -916,6 +1057,7 @@ document.getElementById('btn-train').onclick = train;
 document.getElementById('btn-step').onclick = () => {
   if (!data.xs.length) { toast('请先生成数据'); return; }
   setMode('run');
+  SIG.probe = null;
   const loss = oneEpoch(+document.getElementById('tr-lr').value);
   lossHistory.push(loss);
   document.getElementById('stat-epoch').textContent = `epoch ${lossHistory.length}`;
@@ -923,19 +1065,19 @@ document.getElementById('btn-step').onclick = () => {
   drawLoss(); drawAll(); drawSignal();
 };
 document.getElementById('btn-reset').onclick = () => {
+  SIG.probe = null;
   if (isSeq() && seq) { seq.resetWeights(); if (seq.samples && seq.samples.length) { seq.resetState(); seq.forwardSeq(seq.samples[seq.si || 0].x, true); } }
   else net.resetWeights();
   lossHistory = []; drawLoss(); drawAll(); drawSignal();
 };
-document.getElementById('btn-stop').onclick = () => { stopFlag = true; training = false; };
+document.getElementById('btn-stop').onclick = () => { stopFlag = true; };
 document.querySelectorAll('.typebtn').forEach(b => b.onclick = () => setNetType(b.dataset.type));
 document.getElementById('seq-T').onchange = () => { if (isSeq()) buildNetwork(); };
 
 /* ================= 初始化 ================= */
 setTimeout(() => {
   fitAll();
-  genData();          // 默认生成数据并构建匹配网络
-  buildNetwork();
-  autoLayout();
-  drawAll();
+  syncDataControls();
+  buildNetwork();     // 先按默认 1→1 建网
+  genData();          // 再生成数据；维度一致不会重建/弹提示
 }, 50);

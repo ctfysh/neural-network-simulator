@@ -20,16 +20,16 @@ const ACT_INFO = {
   gaussian: { f: 'e⁻ˣ²',           r: '(0, 1]',     d: '径向基型激活' },
   softmax:  { f: 'eˣⁱ/Σeˣʲ',       r: '概率分布',   d: '仅用于输出层（分类）' }
 };
-const ED = { card: null, ctx: null, edit: null, dragW: null };
+const ED = { card: null, ctx: null };
 
-function edCloseAll() { ED.card = null; ED.ctx = null; ED.edit = null; hideTip(); drawAll(); }
+function edCloseAll() { ED.card = null; ED.ctx = null; hideTip(); drawAll(); }
 function edCardTitle(sub, name, extra) {
   return `<div class="ed-head"><span class="ed-t">${sub}</span><span class="ed-n">${name}</span>${extra || ''}<span class="ed-x" data-act="close">✕</span></div>`;
 }
 /* ---------- 神经元编辑卡 ---------- */
 function edOpenNode(n, px, py) {
   const isIn = n.type === 'in', isOut = n.type === 'out';
-  const opts = ACT_LIST.map(k => `<option value="${k}"${k === n.act ? ' selected' : ''}>${k}${k === n.act ? '  ✓' : ''}</option>`).join('');
+  const opts = ACT_LIST.filter(k => isOut || k !== 'softmax').map(k => `<option value="${k}"${k === n.act ? ' selected' : ''}>${k}${k === n.act ? '  ✓' : ''}</option>`).join('');
   const info = ACT_INFO[n.act] || {};
   ED.card = {
     kind: 'node', id: n.id,
@@ -66,17 +66,16 @@ function edOpenCtx(items, px, py) { ED.ctx = { items, x: px, y: py }; ED.card = 
 function edCtxItemsForNode(n) {
   const acts = ['relu', 'tanh', 'sigmoid', 'linear', 'leakyrelu', 'elu', 'swish'].filter(k => k !== n.act);
   return [{ t: '设为激活：' + n.act, s: 'current' }]
-    .concat(acts.slice(0, 4).map(k => ({ t: k, a: () => { n.act = k; if (k === 'softmax') n.type = 'out'; drawAll(); } })))
+    .concat(acts.slice(0, 4).map(k => ({ t: k, a: () => { n.act = k; drawAll(); } })))
     .concat([{ t: n.lockBias ? '解锁偏置' : '锁定偏置', a: () => n.lockBias = !n.lockBias },
              { t: n.locked ? '解锁神经元' : '锁定神经元', a: () => n.locked = !n.locked },
              { t: '偏置归零', a: () => n.bias = 0 },
              { t: '重命名…', a: () => startRename(n) },
-             { t: '删除神经元', a: () => net.removeNode(n.id), d: true }]);
+             { t: '删除神经元', a: () => { if (n.locked) { toast('神经元已锁定，请先解锁再删除'); return; } net.removeNode(n.id); }, d: true }]);
 }
 function startRename(n) {
-  ED.edit = { kind: 'node', id: n.id, field: 'label' };
-  ED.card = { kind: 'node', id: n.id, html: edOpenNode(n, ED.card ? ED.card.x : 0, ED.card ? ED.card.y : 0).html, x: (ED.card ? ED.card.x : 0), y: (ED.card ? ED.card.y : 0) };
-  drawAll();
+  const x = ED.card ? ED.card.x : 0, y = ED.card ? ED.card.y : 0;
+  edOpenNode(n, x, y);
   const inp = document.querySelector('.ed-card input[data-act="label"]');
   if (inp) { inp.focus(); inp.select(); }
 }
@@ -84,13 +83,26 @@ function startRename(n) {
 function edApply(card, act, val) {
   if (card.kind === 'node') {
     const n = net.getNode(card.id); if (!n) return;
-    if (act === 'act') { n.act = val; if (val === 'softmax') n.type = 'out'; }
+    if (act === 'act') {
+      if (val === 'softmax') {
+        const outs = net.outputs();
+        if (n.type !== 'out' || outs.length < 2) {
+          toast('Softmax 仅用于至少 2 个输出节点的输出层');
+          edOpenNode(n, card.x, card.y);
+          return;
+        }
+        outs.forEach(o => o.act = 'softmax');
+      } else n.act = val;
+    }
     else if (act === 'bias') n.bias = isFinite(+val) ? +val : 0;
     else if (act === 'label') n.label = String(val).slice(0, 12);
     else if (act === 'inval') n.v = isFinite(+val) ? +val : 0;
     else if (act === 'lockBias') n.lockBias = !!val;
     else if (act === 'lockNode') n.locked = !n.locked;
-    else if (act === 'delNode') { if (net.nodes.length > 1) net.removeNode(n.id); }
+    else if (act === 'delNode') {
+      if (n.locked) { toast('神经元已锁定，请先解锁再删除'); return; }
+      if (net.nodes.length > 1) net.removeNode(n.id);
+    }
     if (act !== 'delNode') edOpenNode(n, card.x, card.y);
     else edCloseAll();
   } else {
@@ -102,16 +114,10 @@ function edApply(card, act, val) {
     else if (act === 'delEdge') { net.removeEdge(e.id); edCloseAll(); return; }
     edOpenEdge(e, card.x, card.y);
   }
-  drawAll(); if (mode === 'run' && data.xs.length) net.forward(data.xs[0]);
+  if (mode === 'run' && data.xs.length && !isSeq()) net.forward(data.xs[0]);
+  drawAll();
 }
 /* ---------- 悬浮提示 ---------- */
 let TIP = null;
 function showTip(html, x, y) { TIP = { html, x, y }; }
 function hideTip() { TIP = null; }
-function nodeTip(n) {
-  const info = ACT_INFO[n.act] || {};
-  return `<b>${n.label || ('#' + n.id)}</b>　${n.type === 'in' ? '输入' : n.type === 'out' ? '输出' : '隐藏'}
-${n.type === 'in' ? '当前值 ' + (n.v || 0).toFixed(3) : '激活 ' + n.act + '：' + (info.f || '')}
-偏置 b=${n.bias.toFixed(3)}${n.lockBias ? ' 🔒锁定' : ''}　入边${net.edges.filter(e => e.to === n.id).length}/出边${net.edges.filter(e => e.from === n.id).length}
-${n.locked ? '🔒 神经元已锁定（不可拖动/删除）' : '单击编辑 · 右键更多 · 双击重命名'}`;
-}

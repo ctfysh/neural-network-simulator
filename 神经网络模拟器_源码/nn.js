@@ -17,7 +17,7 @@ const ACT = {
   step: { f: x => x >= 0 ? 1 : 0, df: () => 0 },
   gaussian: { f: x => Math.exp(-x * x), df: (y, z) => -2 * z * Math.exp(-z * z)}
 };
-const ACT_LIST = Object.keys(ACT);
+const ACT_LIST = [...Object.keys(ACT), 'softmax'];   // softmax 不在 ACT 表内（单独处理），仅输出层可选，由编辑器过滤
 
 function randn() {
   let u = 0, v = 0;
@@ -33,37 +33,72 @@ class Net {
   constructor() {
     this.nodes = []; this.edges = []; this._id = 1;
     this.kind = 'mlp';
+    this._g = null;                   // 拓扑序 + 邻接缓存，结构变化时清空
   }
   addNode(type, layer, act) {
     const n = { id: this._id++, layer, type, bias: 0, act: act || (type === 'out' ? 'linear' : 'sigmoid'), x: 0, y: 0, v: 0, z: 0, grad: 0,
-                 label: '', lockBias: false, lockAct: false, locked: false, note: '' };
-    this.nodes.push(n); return n;
+                 label: '', lockBias: false, locked: false };
+    this.nodes.push(n); this._g = null; return n;
   }
-  removeNode(id) { this.nodes = this.nodes.filter(n => n.id !== id); this.edges = this.edges.filter(e => e.from !== id && e.to !== id); }
+  removeNode(id) { this.nodes = this.nodes.filter(n => n.id !== id); this.edges = this.edges.filter(e => e.from !== id && e.to !== id); this._g = null; }
   connect(from, to) {
-    if (from === to) return null;
+    const a = this.getNode(from), b = this.getNode(to);
+    if (!a || !b || from === to) return null;
+    if (a.type === 'out' || b.type === 'in') return null;     // 输出无出边，输入无入边
     if (this.edges.some(e => e.from === from && e.to === to)) return null;
-    const e = { id: this._id++, from, to, w: randn() * 0.5, lockW: false }; this.edges.push(e); return e;
+    if (this.reaches(to, from)) return null;                  // 防止成环
+    const e = { id: this._id++, from, to, w: randn() * 0.5, lockW: false }; this.edges.push(e); this._g = null; return e;
   }
-  removeEdge(id) { this.edges = this.edges.filter(e => e.id !== id); }
+  reaches(from, target) {
+    const { outE } = this._graph();
+    const stack = [from], seen = new Set();
+    while (stack.length) {
+      const id = stack.pop();
+      if (id === target) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const e of outE[id] || []) stack.push(e.to);
+    }
+    return false;
+  }
+  removeEdge(id) { this.edges = this.edges.filter(e => e.id !== id); this._g = null; }
   getNode(id) { return this.nodes.find(n => n.id === id); }
   inputs() { return this.nodes.filter(n => n.type === 'in'); }
   outputs() { return this.nodes.filter(n => n.type === 'out'); }
-  order() { return [...this.nodes].sort((a, b) => a.layer - b.layer || a.id - b.id); }
-  resetWeights() { this.edges.forEach(e => { if (!e.lockW) e.w = randn() * 0.5; }); this.nodes.forEach(n => { if (!n.lockBias) n.bias = 0; }); }
+  _graph() {
+    if (this._g) return this._g;
+    const byId = {}, inE = {}, outE = {};
+    for (const n of this.nodes) { byId[n.id] = n; inE[n.id] = []; outE[n.id] = []; }
+    for (const e of this.edges) if (inE[e.to] && outE[e.from]) { inE[e.to].push(e); outE[e.from].push(e); }
+    // Kahn 拓扑排序，同层按 id 稳定排序
+    const cmp = (a, b) => a.layer - b.layer || a.id - b.id;
+    const indeg = {};
+    for (const id in inE) indeg[id] = inE[id].length;
+    const queue = this.nodes.filter(n => !indeg[n.id]).sort(cmp);
+    const ord = [];
+    while (queue.length) {
+      const n = queue.shift(); ord.push(n);
+      for (const e of outE[n.id]) if (--indeg[e.to] === 0) { queue.push(byId[e.to]); queue.sort(cmp); }
+    }
+    const order = ord.length === this.nodes.length ? ord : [...this.nodes].sort(cmp);
+    return this._g = { byId, inE, outE, order };
+  }
+  order() { return this._graph().order; }
+  resetWeights() { this.edges.forEach(e => { if (!e.lockW) e.w = randn() * 0.5; }); this.nodes.forEach(n => { if (!n.lockBias) n.bias = 0; }); this.clearAccum(); }
 
   forward(inputs) {
+    const { byId, inE, order } = this._graph();
     const ins = this.inputs(), outs = this.outputs();
     ins.forEach((n, i) => { n.v = inputs[i] || 0; n.z = n.v; });
-    for (const n of this.order()) {
+    for (const n of order) {
       if (n.type === 'in') continue;
       let s = n.bias;
-      for (const e of this.edges) if (e.to === n.id) s += this.getNode(e.from).v * e.w;
+      for (const e of inE[n.id]) s += byId[e.from].v * e.w;
       n.z = s;
       if (n.type === 'out' && n.act === 'softmax') { n.v = s; continue; }
       n.v = ACT[n.act].f(s);
     }
-    if (outs.length && outs[0].act === 'softmax') {
+    if (this._isSoftmaxOut(outs)) {
       const mx = Math.max(...outs.map(o => o.z));
       const ex = outs.map(o => Math.exp(o.z - mx));
       const sum = ex.reduce((a, b) => a + b, 0);
@@ -72,36 +107,66 @@ class Net {
     return outs.map(o => o.v);
   }
 
-  backward(targets, lr, lossType) {
-    const outs = this.outputs(); const ord = this.order();
-    if (outs[0].act === 'softmax' && lossType === 'ce') {
+  _isSoftmaxOut(outs) {
+    return outs.length >= 2 && outs.every(o => o.act === 'softmax');
+  }
+  _computeGrads(targets, lossType) {
+    const { byId, outE, order } = this._graph();
+    const outs = this.outputs();
+    if (!outs.length) return 0;
+    const isSm = this._isSoftmaxOut(outs);
+    let loss = 0;
+    if (isSm && lossType === 'ce') {
       outs.forEach((o, i) => { o.grad = o.v - (targets[i] || 0); });
+      outs.forEach((o, i) => { if ((targets[i] || 0) > 0.5) loss -= Math.log(o.v + 1e-9); });
+    } else if (isSm) {
+      // MSE 经过 softmax：dL/dz_i = v_i * (g_i - Σ_j v_j g_j)
+      const nOut = outs.length || 1;
+      const g = outs.map((o, i) => (o.v - (targets[i] || 0)) / nOut);
+      const dot = outs.reduce((s, o, i) => s + o.v * g[i], 0);
+      outs.forEach((o, i) => { o.grad = o.v * (g[i] - dot); });
+      outs.forEach((o, i) => { const d = o.v - (targets[i] || 0); loss += 0.5 * d * d; });
+      loss /= nOut;
     } else {
       const nOut = outs.length || 1;
-      outs.forEach((o, i) => { o.grad = (o.v - (targets[i] || 0)) / nOut * ACT[o.act].df(o.v, o.z); });
+      outs.forEach((o, i) => {
+        const d = o.v - (targets[i] || 0);
+        // 混合/单输出时 softmax 节点实际按线性处理（见 forward）
+        const df = o.act === 'softmax' ? 1 : ACT[o.act].df(o.v, o.z);
+        o.grad = d / nOut * df;
+        loss += 0.5 * d * d;
+      });
+      loss /= nOut;
     }
-    for (let i = ord.length - 1; i >= 0; i--) {
-      const n = ord[i];
+    for (let i = order.length - 1; i >= 0; i--) {
+      const n = order[i];
       if (n.type === 'in' || n.type === 'out') continue;
       let s = 0;
-      for (const e of this.edges) if (e.from === n.id) s += this.getNode(e.to).grad * e.w;
+      for (const e of outE[n.id]) s += byId[e.to].grad * e.w;
       n.grad = s * ACT[n.act].df(n.v, n.z);
     }
-    for (const e of this.edges) if (!e.lockW) e.w -= lr * this.getNode(e.from).v * this.getNode(e.to).grad;
-    for (const n of ord) if (n.type !== 'in' && !n.lockBias) n.bias -= lr * n.grad;
-    let loss = 0;
-    if (lossType === 'ce' && outs[0].act === 'softmax') {
-      outs.forEach((o, i) => { if (targets[i] > 0.5) loss -= Math.log(o.v + 1e-9); });
-    } else {
-      outs.forEach((o, i) => { const d = o.v - (targets[i] || 0); loss += 0.5 * d * d; });
-      loss /= outs.length;
-    }
     return loss;
+  }
+  clearAccum() { this._gw = {}; this._gb = {}; }
+  accumulateGrad(targets, lossType) {
+    if (!this.outputs().length) return 0;
+    this._gw = this._gw || {}; this._gb = this._gb || {};
+    const loss = this._computeGrads(targets, lossType);
+    const { byId } = this._graph();
+    for (const e of this.edges) if (!e.lockW) this._gw[e.id] = (this._gw[e.id] || 0) + byId[e.from].v * byId[e.to].grad;
+    for (const n of this.nodes) if (n.type !== 'in' && !n.lockBias) this._gb[n.id] = (this._gb[n.id] || 0) + n.grad;
+    return loss;
+  }
+  applyAccumGrad(lr, count = 1) {
+    const gw = this._gw || {}, gb = this._gb || {}, k = Math.max(1, count);
+    for (const e of this.edges) if (!e.lockW && gw[e.id] != null) e.w -= lr * gw[e.id] / k;
+    for (const n of this.nodes) if (n.type !== 'in' && !n.lockBias && gb[n.id] != null) n.bias -= lr * gb[n.id] / k;
+    this.clearAccum();
   }
 
   buildFromArch(inDim, hiddenArr, outDim, act, outAct) {
     this.kind = 'mlp';
-    this.nodes = []; this.edges = []; this._id = 1;
+    this.nodes = []; this.edges = []; this._id = 1; this._g = null;
     for (let i = 0; i < inDim; i++) this.addNode('in', 0, 'linear');
     let layerIdx = 1;
     for (const h of hiddenArr) { for (let i = 0; i < h; i++) this.addNode('hid', layerIdx, act); layerIdx++; }
@@ -118,18 +183,17 @@ class Net {
 }
 
 /* =================== 序列模型：RNN / LSTM / GRU ===================
- * 结构：输入 x(inDim) → 循环层(H个单元) → 输出(outDim, linear/softmax)
- * 采用 BPTT 通过时间；可设截断步长（默认整段序列）
+ * 结构：输入 x(inDim) → 循环层(H个单元) → 输出(outDim, 线性)
+ * 采用 BPTT 通过时间（整段窗口）
  */
 class SeqNet {
   constructor(kind) {
     this.kind = kind;                 // 'rnn' | 'lstm' | 'gru'
     this.inDim = 1; this.H = 4; this.outDim = 1;
-    this.outAct = 'linear';
     this.T = 8;                       // 展开时间步（可视化/训练截断）
     this.h = null;                    // 当前隐状态
     this.cache = null;                // 最近一次前向的缓存（BPTT用）
-    this.build(1, 4, 1, 'linear');
+    this.build(1, 4, 1);
   }
   initParams() {
     const H = this.H, D = this.inDim, O = this.outDim, k = kind => randn() * 0.5;
@@ -149,8 +213,8 @@ class SeqNet {
     }
     return P;
   }
-  build(inDim, H, outDim, outAct) {
-    this.inDim = inDim; this.H = H; this.outDim = outDim; this.outAct = outAct;
+  build(inDim, H, outDim) {
+    this.inDim = inDim; this.H = H; this.outDim = outDim;
     this.P = this.initParams();
     this.resetState();
     return this;
@@ -165,7 +229,7 @@ class SeqNet {
   /* 单步前向，返回输出向量；同时存缓存 */
   step(x, store) {
     const P = this.P, H = this.H;
-    let hNext, y, gate = null;
+    let hNext, gate = null;
     if (this.kind === 'rnn') {
       const a = zeros(H);
       for (let i = 0; i < H; i++) {
@@ -206,11 +270,11 @@ class SeqNet {
       gate = { z, r, hc, hPrev: this.h.slice() };
       hNext = hN;
     }
-    // 输出
-    y = zeros(this.outDim);
+    // 输出（序列模型输出恒为线性分数）
+    const y = zeros(this.outDim);
     for (let o = 0; o < this.outDim; o++) {
       let s = P.by[o]; for (let j = 0; j < H; j++) s += P.Wy[o][j] * hNext[j];
-      y[o] = this.outAct === 'softmax' ? s : s;   // softmax 在序列层通常不做，保留linear
+      y[o] = s;
     }
     if (store) {
       this.cache = this.cache || { xs: [], hs: [], gates: [], ys: [] };
@@ -218,14 +282,15 @@ class SeqNet {
       this.cache.gates.push(gate); this.cache.ys.push(y.slice());
     }
     this.h = hNext;
-    return { h: hNext, y, gate };
+    return y;
   }
 
   /* 对一段序列做前向，返回每步输出；reset 时清空状态 */
   forwardSeq(seqX, store) {
     if (store) this.cache = { xs: [], hs: [], gates: [], ys: [] };
     const out = [];
-    for (let t = 0; t < seqX.length; t++) out.push(this.step(seqX[t], store).y);
+    for (let t = 0; t < seqX.length; t++) out.push(this.step(seqX[t], store));
+    if (store) this.cache.hs.push(this.h.slice());   // 最后一步之后的隐状态，供 BPTT/绘制使用
     return out;
   }
 
@@ -239,15 +304,13 @@ class SeqNet {
       const g = { Wy: mat(this.outDim, H, () => 0), by: zeros(this.outDim) };
       if (this.kind === 'rnn') { g.Wx = mat(H, this.inDim, () => 0); g.Wh = mat(H, H, () => 0); g.bh = zeros(H); }
       else { g.Wx = {}; g.Wh = {}; g.b = {}; const ks = this.kind === 'lstm' ? ['i', 'f', 'g', 'o'] : ['z', 'r', 'h']; for (const k of ks) { g.Wx[k] = mat(H, this.inDim, () => 0); g.Wh[k] = mat(H, H, () => 0); g.b[k] = zeros(H); } }
-      g.dhNext = zeros(H);
-      if (this.kind === 'lstm') g.dcNext = zeros(H);
       return g;
     };
     const G = zero();
     let loss = 0;
     const dh = zeros(H); let dc = this.kind === 'lstm' ? zeros(H) : null;
     for (let t = T - 1; t >= 0; t--) {
-      const h = cache.hs[t + 1] || cache.hs[t];  // h after step t
+      const h = cache.hs[t + 1];  // h after step t
       const hPrev = cache.hs[t];
       const x = cache.xs[t];
       const y = cache.ys[t];
@@ -285,9 +348,8 @@ class SeqNet {
         const g = cache.gates[t];
         const dz = zeros(H), dr = zeros(H), dhc = zeros(H);
         for (let j = 0; j < H; j++) {
-          dz[j] = dhTotal[j] * (g.hPrev[j] - g.hc[j]) * g.z[j] * (1 - g.z[j]);
+          dz[j] = dhTotal[j] * (g.hc[j] - g.hPrev[j]) * g.z[j] * (1 - g.z[j]);
           dhc[j] = dhTotal[j] * g.z[j] * (1 - g.hc[j] * g.hc[j]);
-          dr[j] = 0;
         }
         // r 的梯度需经 Wh.h
         for (let k = 0; k < H; k++) {
@@ -299,18 +361,17 @@ class SeqNet {
           for (let j = 0; j < H; j++) { G.b[key][j] += gv[key][j]; for (let d = 0; d < this.inDim; d++) G.Wx[key][j][d] += gv[key][j] * x[d]; }
         }
         for (let j = 0; j < H; j++) for (let k = 0; k < H; k++) { G.Wh.z[j][k] += dz[j] * g.hPrev[k]; G.Wh.r[j][k] += dr[j] * g.hPrev[k]; G.Wh.h[j][k] += dhc[j] * (g.r[k] * g.hPrev[k]); }
-        const dPrev = zeros(H);
         for (let k = 0; k < H; k++) {
           let s = dhTotal[k] * (1 - g.z[k]);
           for (let j = 0; j < H; j++) { s += dz[j] * P.Wh.z[j][k]; s += dr[j] * P.Wh.r[j][k]; s += dhc[j] * P.Wh.h[j][k] * g.r[k]; }
-          dPrev[k] = s;
+          dh[k] = s;
         }
-        for (let k = 0; k < H; k++) dh[k] = dPrev[k];
       }
     }
-    // 更新
-    this.applyGrad(G, lr);
-    return loss / Math.max(1, T);
+    // 更新：返回平均 loss，梯度也按时间步数平均
+    const Tn = Math.max(1, T);
+    this.applyGrad(G, lr / Tn);
+    return loss / Tn;
   }
   applyGrad(G, lr) {
     const P = this.P;
