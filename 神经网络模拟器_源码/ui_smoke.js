@@ -83,7 +83,7 @@ const apiCode = `;globalThis.__api = {
   get data(){return data}, get lossHistory(){return lossHistory}, get SIG(){return SIG}, get S(){return S},
   get training(){return training}, get seqLayout(){return seqLayout}, get TIP(){return TIP},
   setNetType, genData, buildNetwork, train, setMode, parseCSV, drawAll, drawSignal, autoLayout, oneEpoch,
-  seqStepFwd, drawSeqSignal, sigPrune, ED, edOpenNode, edOpenEdge, edCloseAll, startRename, setNetType, edApply, drawLoss, edCtxItemsForNode
+  seqStepFwd, drawSeqSignal, sigPrune, sigNearestX, ED, edOpenNode, edOpenEdge, edCloseAll, startRename, setNetType, edApply, drawLoss, edCtxItemsForNode
 };`;
 vm.runInContext(srcs + apiCode, ctx, { filename: 'bundle.js' });
 
@@ -378,6 +378,53 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   assert(getEl('row-fn').style.display === 'none' && getEl('row-noise').style.display === 'flex', 'multi hides fn row, keeps noise row');
   assert(api.data.ys.every((r, i) => Math.abs(r[0] - (Math.sin(api.data.xs[i][0]) + 0.5 * api.data.xs[i][1])) < 0.5), 'multi y1 tracks sin(x1)+0.5x2');
   assert(Number.isFinite(api.oneEpoch(0.05)), 'multi oneEpoch finite');
+
+  // —— 多变量信号图（drawMultiSignal）——
+  taskEl.value = 'multi'; api.setNetType('mlp'); api.genData(); api.drawSignal();
+  const mk = api.SIG.curves.map(c => c.key);
+  assert(mk.length >= 7, 'multi view draws >=7 curves: ' + mk.length);
+  assert(['x1','x2','x3','y1','y2','p1','p2'].every(k => mk.includes(k)), 'multi view keys x1-3/y1-2/p1-2');
+  assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.vx) && Number.isFinite(p.vy) && Number.isInteger(p.i))), 'multi pts finite vx/vy + integer sample idx');
+  // 1→1 保持旧视图与旧 key
+  taskEl.value = 'regression'; api.genData(); api.drawSignal();
+  const rk = api.SIG.curves.map(c => c.key);
+  assert(rk.includes('pred') && rk.includes('real') && !rk.includes('p1') && !rk.includes('x1'), 'regression keeps pred/real view');
+  // 选中多变量曲线后切换数据集 → 失效 sel/probe 被剪枝
+  api.SIG.sel = 'p1'; api.SIG.probe = { key: 'p1', x: 10, y: 10, vx: 0, vy: 0, i: 0 };
+  taskEl.value = 'regression'; api.genData(); api.drawSignal();
+  assert(api.SIG.sel === null && api.SIG.probe === null, 'stale SIG.sel/probe pruned on dataset switch');
+  // 二分类（2→1）也走新视图
+  taskEl.value = 'binary'; api.genData(); api.drawSignal();
+  const bk = api.SIG.curves.map(c => c.key);
+  assert(bk.includes('x1') && bk.includes('x2') && bk.includes('y1') && bk.includes('p1'), 'binary 2→1 uses multi view');
+  // sigNearestX：未选中 → 第一条预测曲线；选中 → 选中曲线
+  api.SIG.sel = null;
+  taskEl.value = 'multi'; api.genData(); api.drawSignal();
+  const p1c = api.SIG.curves.find(c => c.key === 'p1');
+  const q0 = api.sigNearestX(130);
+  assert(q0 && p1c.pts.includes(q0), 'sigNearestX defaults to first pred curve');
+  api.SIG.sel = 'y1';
+  const y1c = api.SIG.curves.find(c => c.key === 'y1');
+  const q1 = api.sigNearestX(130);
+  assert(q1 && y1c.pts.includes(q1), 'sigNearestX follows selected curve');
+  // pred-info：无探针时列出中间样本各变量原始值
+  taskEl.value = 'multi'; api.genData(); api.drawSignal();
+  const info = getEl('pred-info').innerHTML;
+  assert(info.includes('x1') && info.includes('y1') && info.includes('p1'), 'multi pred-info lists raw values per variable');
+  // 多维 CSV 导入（3 输入 → 1 输出）→ 新视图 + 网络重建
+  api.parseCSV('a,b,c,y\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7');
+  assert(api.data.inDim === 3 && api.data.outDim === 1 && api.net.inputs().length === 3, 'csv 3→1 rebuilds');
+  api.drawSignal();
+  const ck = api.SIG.curves.map(c => c.key);
+  assert(ck.includes('x3') && ck.includes('p1'), 'csv multi-dim uses multi view');
+  // 常数列（区间为 0）不得产生 NaN
+  api.parseCSV('a,b\n1,5\n1,6\n1,7\n1,8');
+  api.drawSignal();
+  assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))), 'constant column: no NaN pixels');
+  // 单行 CSV：曲线被丢弃但不崩溃，pred-info 正常
+  let csvOk = true;
+  try { api.parseCSV('a,b\n1,5'); } catch (e) { csvOk = false; }
+  assert(csvOk && getEl('pred-info').innerHTML.length > 0, 'single-row csv does not crash');
 
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);

@@ -766,7 +766,10 @@ function sigHit(p) {
   return best;
 }
 function sigNearestX(px) {
-  const c = SIG.curves.find(c => c.key === 'pred' || c.key === 'raw');
+  // 优先当前选中曲线 → 第一条预测曲线（多变量视图）→ 旧 key 'pred'/'raw' 兜底（1→1 与单通道序列视图）
+  const c = (SIG.sel && SIG.curves.find(c => c.key === SIG.sel))
+    || SIG.curves.find(c => c.meta && c.meta.kind === 'pred')
+    || SIG.curves.find(c => c.key === 'pred' || c.key === 'raw');
   if (!c) return null;
   let best = c.pts[0], bd = Infinity;
   for (const q of c.pts) { const d = Math.abs(q.x - px); if (d < bd) { bd = d; best = q; } }
@@ -787,6 +790,7 @@ function drawSignal() {
   ctxS.clearRect(0, 0, W, H);
   if (isSeq()) { if (seq) drawSeqSignal(); return; }
   if (!data.xs.length) return;
+  if ((data.inDim || 1) > 1 || (data.outDim || 1) > 1) { drawMultiSignal(); return; }
   const pad = 10;
   // 收集范围（循环求最值，避免数据量大时展开运算符爆栈）
   const allX = data.xs.map(r => r[0]), allY = data.ys.map(r => r[0]);
@@ -840,6 +844,83 @@ function drawSignal() {
   sigPrune();
   drawSigProbe();
   _drawAll();     // 用当前样本的激活值刷新主画布，和 pred-info 保持一致
+}
+
+/* 多变量信号图：输入/输出维度大于 1 时，按样本编号逐变量画曲线（x 输入 / y 标签 / p 预测） */
+function drawMultiSignal() {
+  const W = cvSig._w, H = cvSig._h;
+  if (!W || !H) return;
+  const N = data.xs.length;
+  if (!N) return;
+  ctxS.clearRect(0, 0, W, H);
+  // 逐样本前向收集预测；循环结束后网络停留在最后一个样本的激活上，
+  // 结尾 _drawAll() 前补一次中间样本 forward，使主画布激活与 pred-info 一致（对齐 1→1 的保存/恢复语义）
+  const preds = data.xs.map(r => net.forward(r));
+  const m = Math.floor(N / 2);
+  const nIn = data.inDim || 1, nOut = data.outDim || 1;
+  const pad = 10, top = 16, bot = 8;   // top 预留图例空间
+  const xOf = i => pad + i / Math.max(1, N - 1) * (W - 2 * pad);
+  // 变量列：输入 x1..xN、标签 y1..yM、预测 p1..pM；j 为族内变量序号（用于 j%3 取色）
+  const cols = [];
+  for (let j = 0; j < nIn; j++) cols.push({ key: 'x' + (j + 1), kind: 'in', j, vals: data.xs.map(r => r[j]) });
+  for (let j = 0; j < nOut; j++) {
+    cols.push({ key: 'y' + (j + 1), kind: 'label', j, vals: data.ys.map(r => r[j]) });
+    cols.push({ key: 'p' + (j + 1), kind: 'pred', j, vals: preds.map(r => r[j]) });
+  }
+  // 每变量独立 min-max；预测变量取值范围 = 标签列 ∪ 预测列，防止预测越界出画
+  const ranges = cols.map(c => c.vals);
+  for (let j = 0; j < nOut; j++) {
+    const li = nIn + j * 2, pi = li + 1;
+    const merged = cols[li].vals.concat(cols[pi].vals);
+    ranges[li] = merged; ranges[pi] = merged;
+  }
+  // 上下各留 10% 边距；区间为 0 时兜底 0.5（与现有 pad2 写法一致），分母再套 1e-6 下限
+  for (let k = 0; k < cols.length; k++) {
+    const mm = minMax(ranges[k]);
+    const mg = (mm.mx - mm.mn) * 0.1 || 0.5;
+    cols[k].mn = mm.mn - mg;
+    cols[k].span = Math.max(1e-6, (mm.mx + mg) - cols[k].mn);
+  }
+  const yOf = (c, v) => top + (1 - (v - c.mn) / c.span) * (H - top - bot);
+  // 色族：输入=蓝 / 标签=绿 / 预测=琥珀，各 3 色，族内按变量序号 j%3 取色
+  const FAM = { in: ['#3b82f6', '#60a5fa', '#93c5fd'], label: ['#22c55e', '#4ade80', '#86efac'], pred: ['#f59e0b', '#fbbf24', '#fde68a'] };
+  const LW = { in: 1.2, label: 1.8, pred: 2.2 };
+  for (const c of cols) {
+    const color = FAM[c.kind][c.j % 3];
+    SIG_COLORS[c.key] = color;   // 先写注册表，sigStroke 的选中/悬停样式才能生效
+    const pts = c.vals.map((v, i) => ({ x: xOf(i), y: yOf(c, v), i, vx: i, vy: v }));
+    if (pts.length < 2) continue;   // 单样本等情形：sigAdd 不注册，避免命中检测误判
+    ctxS.beginPath();
+    pts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
+    sigAdd(c.key, pts, { kind: c.kind, name: c.key });
+    sigStroke(c.key, LW[c.kind]);
+    ctxS.fillStyle = color;   // 小圆点 r=2
+    for (const p of pts) { ctxS.beginPath(); ctxS.arc(p.x, p.y, 2, 0, 7); ctxS.fill(); }
+  }
+  // 图内顶部紧凑横排图例：6×6 色块 + key 名，超出 W-10 即停
+  ctxS.font = '9.5px sans-serif'; ctxS.textAlign = 'left'; ctxS.textBaseline = 'middle';
+  let lx = pad;
+  for (const c of cols) {
+    const w = 10 + ctxS.measureText(c.key).width;
+    if (lx + w > W - 10) break;
+    ctxS.fillStyle = SIG_COLORS[c.key] || '#666';
+    ctxS.fillRect(lx, 4, 6, 6);
+    ctxS.fillStyle = '#333';
+    ctxS.fillText(c.key, lx + 8, 7.5);
+    lx += w + 4;
+  }
+  // 信息栏：仅无探针时写中间样本各变量原始值；尾部沿用 1→1 版的提示与已选后缀
+  if (!SIG.probe) {
+    const seg = (name, arr, f) => arr.map((v, i) => `${name}${i + 1}=${f(v)}`).join(', ');
+    const s = SIG.sel ? `　｜ 已选：${SIG_NAMES[SIG.sel] || SIG.sel}（Esc 取消）` : '';
+    document.getElementById('pred-info').innerHTML =
+      `输入 [${seg('x', data.xs[m], v => v.toFixed(2))}] ｜ 真实 [${seg('y', data.ys[m] || [], v => v.toFixed(2))}] ｜ 模拟 [${seg('p', preds[m] || [], v => v.toFixed(3))}]` +
+      `<span class="sig-tip">点击图框内曲线可选中</span>${s}`;
+  }
+  net.forward(data.xs[m]);   // 主画布激活对齐 pred-info 的中间样本
+  sigPrune();
+  drawSigProbe();
+  _drawAll();
 }
 
 /* 序列模式的信号图：显示当前序列窗口的真实值与预测（与原始序列同一时间轴） */

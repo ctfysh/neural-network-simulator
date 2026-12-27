@@ -82,7 +82,7 @@ assert(api.data.xs.length === 100 && api.data.xs.every(r => r.length === 3) && a
 assert(api.data.xs.every(r => r.every(v => v >= -2.0001 && v <= 2.0001)), 'multi inputs within U(-2,2)');
 assert(api.net.inputs().length === 3 && api.net.outputs().length === 2, 'multi rebuilds network to 3→2');
 assert(getEl('row-fn').style.display === 'none' && getEl('row-noise').style.display === 'flex', 'multi hides fn row, keeps noise row');
-assert(api.data.ys.every((r, i) => Math.abs(r[0] - (Math.sin(api.data.xs[i][0][0]) + 0.5 * api.data.xs[i][1][0])) < 0.5), 'multi y1 tracks sin(x1)+0.5x2');
+assert(api.data.ys.every((r, i) => Math.abs(r[0] - (Math.sin(api.data.xs[i][0]) + 0.5 * api.data.xs[i][1])) < 0.5), 'multi y1 tracks sin(x1)+0.5x2');
 assert(Number.isFinite(api.oneEpoch(0.05)), 'multi oneEpoch finite');
 ```
 
