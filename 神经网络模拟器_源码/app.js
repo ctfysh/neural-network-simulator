@@ -8,6 +8,7 @@ let data = { xs: [], ys: [], inDim: 1, outDim: 1, task: 'regression' };
 let lossHistory = [];
 let training = false, stopFlag = false;
 const isSeq = () => netType !== 'mlp';
+const NODE_R = 18;               // 统一神经元半径：MLP 节点与时间展开的单元、输入/输出均同尺寸
 
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const cvLoss = document.getElementById('cv-loss'), ctxL = cvLoss.getContext('2d');
@@ -87,7 +88,7 @@ let drawAll = function () {
     // 权重标签（锁定加 🔒）
     if (mode === 'edit' || Math.abs(e.w) > 0.15) {
       ctx.fillStyle = e.lockW ? '#f59e0b' : selE ? '#4f46e5' : '#71717a';
-      ctx.font = (selE ? 'bold ' : '') + '10px sans-serif';
+      ctx.font = (selE ? 'bold ' : '') + '11px sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const lx = (a.x + b.x) / 2, ly = (a.y + b.y) / 2 - 6;
       ctx.fillText(e.w.toFixed(2) + (e.lockW ? '🔒' : ''), lx, ly);
@@ -102,7 +103,7 @@ let drawAll = function () {
     }
   }
   // 节点
-  const R = 18;
+  const R = NODE_R;
   for (const n of net.nodes) {
     const col = n.type === 'in' ? '#22c55e' : n.type === 'out' ? '#f59e0b' : '#6366f1';
     ctx.beginPath(); ctx.arc(n.x, n.y, R, 0, 7);
@@ -118,31 +119,31 @@ let drawAll = function () {
     }
     // 激活值/标题
     ctx.fillStyle = '#1f1f23'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '11px sans-serif';
+    ctx.font = '12px sans-serif';
     ctx.fillText(mode === 'run' ? n.v.toFixed(2) : (n.label || n.type[0].toUpperCase()).slice(0, 4), n.x, n.y);
     // 偏置 + 激活函数名（锁定→琥珀色，选中→靛蓝加粗）
     const selN = ED.card && ED.card.kind === 'node' && ED.card.id === n.id;
     if (selN) { ctx.beginPath(); ctx.arc(n.x, n.y, R + 5, 0, 7); ctx.strokeStyle = 'rgba(99,102,241,.6)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]); }
     ctx.fillStyle = n.lockBias ? '#f59e0b' : (selN ? '#4f46e5' : '#71717a');
-    ctx.font = (selN ? 'bold ' : '') + '9px sans-serif';
-    ctx.fillText(`b=${n.bias.toFixed(2)}${n.lockBias ? '🔒' : ''}`, n.x, n.y + R + 8);
+    ctx.font = (selN ? 'bold ' : '') + '10px sans-serif';
+    if (n.type !== 'in') ctx.fillText(`b=${n.bias.toFixed(2)}${n.lockBias ? '🔒' : ''}`, n.x, n.y + R + 8);
     if (n.type !== 'in') ctx.fillText(n.act + (n.locked ? '🔒' : ''), n.x, n.y - R - 7);
-    if (n.label) { ctx.fillStyle = '#4f46e5'; ctx.fillText(n.label, n.x, n.y - R - 17); }
+    if (n.label) { ctx.fillStyle = '#4f46e5'; ctx.fillText(n.label, n.x, n.y - R - 19); }
   }
 }
 
 /* ================= 序列模型渲染（时间展开） ================= */
 // 布局缓存：每个时间步的单元坐标，供交互/高亮使用；io 为 x_t/y_t 节点命中区
-let seqLayout = { cells: [], x: {}, y: {}, io: { x: {}, y: {} }, R: 16 };
+let seqLayout = { cells: [], x: {}, y: {}, io: { x: {}, y: {} }, R: NODE_R };
 
 function drawSeq() {
   if (!seq) return;
   const W = cv._w, H = cv._h;
   const T = seq.T, Hh = seq.H;
-  const padL = 60, padR = 60, padT = 46, padB = 40;
+  const padL = 60, padR = 60, padT = 90, padB = 64;
   const cols = T;                                   // 时间步列
   const colGap = (W - padL - padR) / Math.max(1, cols - 1);
-  const cellR = Math.max(9, Math.min(20, (H - padT - padB) / (Hh + 2) * 0.42));
+  const cellR = NODE_R;                             // 与 MLP 神经元同尺寸
   const cy = H / 2;
   seqLayout.R = cellR; seqLayout.cells = []; seqLayout.x = {}; seqLayout.y = {};
   seqLayout.io = { x: {}, y: {} };
@@ -168,26 +169,18 @@ function drawSeq() {
       ctx.stroke();
     }
   }
-  // 循环自环箭头（第一个单元下方，表示 RNN 的"循环"本质）
-  const loopX = padL + cellR * 0.2, loopY = cy + cellR * 1.2;
-  ctx.beginPath();
-  ctx.arc(loopX, loopY, 9, Math.PI * 0.2, Math.PI * 1.8, true);
-  ctx.strokeStyle = 'rgba(99,102,241,.5)'; ctx.lineWidth = 1.3; ctx.stroke();
-  ctx.fillStyle = 'rgba(99,102,241,.7)'; ctx.font = '8px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('循环', loopX, loopY + 16);
-
   // —— 每个时间步单元 ——
   for (let t = 0; t < T; t++) {
     const cx = padL + t * colGap;
     // 输入 x_t
-    const ix = cx, iy = padT - 14;
-    seqLayout.io.x[t] = { x: ix, y: iy, r: 8 };
-    ctx.beginPath(); ctx.arc(ix, iy, 8, 0, 7);
-    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'x' + t) ? 2.5 : 1.5; ctx.strokeStyle = '#22c55e'; ctx.stroke();
-    ctx.fillStyle = '#166534'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const ix = cx, iy = padT - 28;
+    seqLayout.io.x[t] = { x: ix, y: iy, r: NODE_R };
+    ctx.beginPath(); ctx.arc(ix, iy, NODE_R, 0, 7);
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'x' + t) ? 3 : 2; ctx.strokeStyle = '#22c55e'; ctx.stroke();
+    ctx.fillStyle = '#166534'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('x' + sub(t), ix, iy);
-    // x → 单元 连线
-    ctx.beginPath(); ctx.moveTo(ix, iy + 8); ctx.lineTo(cx, cy - cellR);
+    // x → 单元 连线（接到堆叠最上方单元的顶边，避免穿过单元）
+    ctx.beginPath(); ctx.moveTo(ix, iy + NODE_R); ctx.lineTo(cx, cellY(0, Hh, cy, cellR) - cellR);
     ctx.strokeStyle = 'rgba(34,197,94,.4)'; ctx.lineWidth = 1; ctx.stroke();
 
     // 隐藏单元（堆叠的小圆）
@@ -201,9 +194,9 @@ function drawSeq() {
       if (seq.kind === 'rnn') {
         ctx.beginPath(); ctx.arc(cx, yy, cellR, 0, 7);
         ctx.fillStyle = '#fff'; ctx.fill();
-        ctx.lineWidth = (S.hover === key) ? 2.5 : 1.6; ctx.strokeStyle = '#6366f1'; ctx.stroke();
-        if (mode === 'run') fillAct(cx, yy, cellR - 2, actV);
-        ctx.fillStyle = '#3730a3'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.lineWidth = (S.hover === key) ? 3 : 2; ctx.strokeStyle = '#6366f1'; ctx.stroke();
+        if (mode === 'run') fillAct(cx, yy, cellR - 3, actV);
+        ctx.fillStyle = '#3730a3'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(mode === 'run' ? actV.toFixed(2) : 'h', cx, yy);
       } else {
         // 门控单元：一行 4(LSTM)/3(GRU) 个门小方块 + 状态圆
@@ -212,25 +205,25 @@ function drawSeq() {
     }
     // 输出 y_t
     const ox = cx, oy = H - padB + 12;
-    seqLayout.io.y[t] = { x: ox, y: oy, r: 8 };
-    ctx.beginPath(); ctx.arc(ox, oy, 8, 0, 7);
-    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'y' + t) ? 2.5 : 1.5; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
-    ctx.fillStyle = '#b45309'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    seqLayout.io.y[t] = { x: ox, y: oy, r: NODE_R };
+    ctx.beginPath(); ctx.arc(ox, oy, NODE_R, 0, 7);
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = (S.hover === 'y' + t) ? 3 : 2; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
+    ctx.fillStyle = '#b45309'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('y' + sub(t), ox, oy);
-    ctx.beginPath(); ctx.moveTo(cx, cy + cellR); ctx.lineTo(ox, oy - 8);
+    ctx.beginPath(); ctx.moveTo(cx, cellY(Hh - 1, Hh, cy, cellR) + cellR); ctx.lineTo(ox, oy - NODE_R);
     ctx.strokeStyle = 'rgba(245,158,11,.4)'; ctx.lineWidth = 1; ctx.stroke();
     // 时间步标签
-    ctx.fillStyle = '#a1a1aa'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('t=' + t, cx, padT - 26);
+    ctx.fillStyle = '#a1a1aa'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('t=' + t, cx, padT - 56);
   }
   // 图例（右上）
-  ctx.fillStyle = '#71717a'; ctx.font = '9px sans-serif'; ctx.textAlign = 'left';
+  ctx.fillStyle = '#71717a'; ctx.font = '10px sans-serif'; ctx.textAlign = 'left';
   const kindLabel = { rnn: 'RNN 循环网络', lstm: 'LSTM 长短期记忆', gru: 'GRU 门控循环' }[seq.kind];
   ctx.fillText(kindLabel + ` · ${seq.inDim}→${Hh}→${seq.outDim} · 展开${T}步`, padL, 16);
 }
 function cellY(j, Hh, cy, R) {
   if (Hh === 1) return cy;
-  const span = Math.min(38, R * 2.4);
+  const span = R * 2.5;
   const gap = span;
   return cy - (Hh - 1) * gap / 2 + j * gap;
 }
@@ -242,7 +235,7 @@ function fillAct(x, y, r, v) {
   ctx.fill();
 }
 function drawGatedCell(cx, yy, R, t, j, actV, gates, gCol, gName) {
-  const gw = 7, gh = 9, gg = 2;
+  const gw = 11, gh = 14, gg = 3;
   const totalW = gates.length * (gw + gg) - gg;
   let gx = cx - totalW / 2;
   const gy = yy - gh / 2;
@@ -255,14 +248,14 @@ function drawGatedCell(cx, yy, R, t, j, actV, gates, gCol, gName) {
     ctx.fillRect(gx, gy, gw, gh);
     ctx.globalAlpha = 1;
     ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 0.5; ctx.strokeRect(gx, gy, gw, gh);
-    ctx.fillStyle = '#fff'; ctx.font = '6px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(gName[g], gx + gw / 2, gy + gh / 2);
     gx += gw + gg;
   }
   // 状态圆在下方
-  ctx.beginPath(); ctx.arc(cx, yy + R * 0.62, R * 0.4, 0, 7);
-  ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = '#6366f1'; ctx.stroke();
-  if (mode === 'run') fillAct(cx, yy + R * 0.62, R * 0.4 - 1, actV);
+  ctx.beginPath(); ctx.arc(cx, yy + R * 0.75, R * 0.5, 0, 7);
+  ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#6366f1'; ctx.stroke();
+  if (mode === 'run') fillAct(cx, yy + R * 0.75, R * 0.5 - 1, actV);
 }
 
 /* ================= 交互 ================= */

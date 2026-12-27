@@ -38,9 +38,9 @@ function edOpenNode(n, px, py) {
       <div class="ed-row"><span class="ed-k">激活函数</span>
         <select class="ed-v" data-act="act" ${isIn ? 'disabled' : ''}>${isIn ? '<option>直通 (无)</option>' : opts}</select></div>
       ${!isIn ? `<div class="ed-formula"><b>${n.act}</b>　${info.f || ''}<br><span class="ed-r">输出范围 ${info.r || ''} · ${info.d || ''}</span></div>` : ''}
-      <div class="ed-row"><span class="ed-k">偏置 b</span>
+      ${!isIn ? `<div class="ed-row"><span class="ed-k">偏置 b</span>
         <input class="ed-v" data-act="bias" type="number" step="0.01" value="${n.bias.toFixed(3)}" ${n.lockBias ? 'disabled' : ''}></div>
-      <div class="ed-row"><span class="ed-k">锁定偏置</span><input type="checkbox" data-act="lockBias" ${n.lockBias ? 'checked' : ''}></div>
+      <div class="ed-row"><span class="ed-k">锁定偏置</span><input type="checkbox" data-act="lockBias" ${n.lockBias ? 'checked' : ''}></div>` : ''}
       <div class="ed-row"><span class="ed-k">标签</span><input class="ed-v" data-act="label" type="text" value="${n.label || ''}" placeholder="点我重命名"></div>
       <div class="ed-bar"><button data-act="lockNode">${n.locked ? '🔓 解锁神经元' : '🔒 锁定神经元'}</button><button data-act="delNode" class="danger">删除</button></div>
     </div>`, px, py };
@@ -64,14 +64,19 @@ function edOpenEdge(e, px, py) {
 /* ---------- 右键菜单 ---------- */
 function edOpenCtx(items, px, py) { ED.ctx = { items, x: px, y: py }; ED.card = null; drawAll(); }
 function edCtxItemsForNode(n) {
-  const acts = ['relu', 'tanh', 'sigmoid', 'linear', 'leakyrelu', 'elu', 'swish'].filter(k => k !== n.act);
-  return [{ t: '设为激活：' + n.act, s: 'current' }]
-    .concat(acts.slice(0, 4).map(k => ({ t: k, a: () => { n.act = k; drawAll(); } })))
-    .concat([{ t: n.lockBias ? '解锁偏置' : '锁定偏置', a: () => n.lockBias = !n.lockBias },
-             { t: n.locked ? '解锁神经元' : '锁定神经元', a: () => n.locked = !n.locked },
-             { t: '偏置归零', a: () => n.bias = 0 },
-             { t: '重命名…', a: () => startRename(n) },
-             { t: '删除神经元', a: () => { if (n.locked) { toast('神经元已锁定，请先解锁再删除'); return; } net.removeNode(n.id); }, d: true }]);
+  const isIn = n.type === 'in';   // 输入神经元直通：无激活函数、无偏置，不提供对应菜单项
+  const items = [];
+  if (!isIn) {
+    const acts = ['relu', 'tanh', 'sigmoid', 'linear', 'leakyrelu', 'elu', 'swish'].filter(k => k !== n.act);
+    items.push({ t: '设为激活：' + n.act, s: 'current' });
+    acts.slice(0, 4).forEach(k => items.push({ t: k, a: () => { n.act = k; drawAll(); } }));
+    items.push({ t: n.lockBias ? '解锁偏置' : '锁定偏置', a: () => n.lockBias = !n.lockBias });
+  }
+  items.push({ t: n.locked ? '解锁神经元' : '锁定神经元', a: () => n.locked = !n.locked });
+  if (!isIn) items.push({ t: '偏置归零', a: () => n.bias = 0 });
+  items.push({ t: '重命名…', a: () => startRename(n) });
+  items.push({ t: '删除神经元', a: () => { if (n.locked) { toast('神经元已锁定，请先解锁再删除'); return; } net.removeNode(n.id); }, d: true });
+  return items;
 }
 function startRename(n) {
   const x = ED.card ? ED.card.x : 0, y = ED.card ? ED.card.y : 0;

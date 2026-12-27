@@ -12,6 +12,7 @@ header{display:flex;align-items:center;justify-content:space-between;
 .brand{font-weight:600;font-size:15px}
 .brand span{color:var(--muted);font-weight:400;font-size:12px}
 .toolbar{display:flex;align-items:center;gap:6px}
+.toolbar button{width:auto;flex:0 0 auto}
 button{border:1px solid var(--line);background:#fff;color:var(--text);
   padding:6px 12px;border-radius:7px;cursor:pointer;font-size:12px;transition:.15s}
 button:hover{background:#f4f4f5}
@@ -38,8 +39,6 @@ button{width:100%;margin-top:4px}
 
 .center{flex:1;position:relative;display:flex;flex-direction:column;min-width:0}
 #cv{flex:1;width:100%;display:block;cursor:default}
-.canvas-hint{position:absolute;top:10px;left:50%;transform:translateX(-50%);
-  background:rgba(0,0,0,.6);color:#fff;padding:4px 12px;border-radius:20px;font-size:11px;pointer-events:none}
 .playbar{display:flex;align-items:center;gap:6px;padding:8px 12px;
   background:var(--panel);border-top:1px solid var(--line)}
 .playbar button{width:auto;flex:0 0 auto}
@@ -64,7 +63,7 @@ button{width:100%;margin-top:4px}
 .typebtn.active{border-color:var(--hid);background:linear-gradient(135deg,#eef2ff,#faf5ff)}
 .typebtn.active b{color:#4338ca}
 .typebtn.active::after{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--hid)}
-#seq-hint{font-size:10px;color:var(--muted);background:#f4f4f5;border-radius:6px;padding:6px 8px;margin:0 0 10px;line-height:1.6}
+.side-hint{font-size:10px;color:var(--muted);background:#f4f4f5;border-radius:6px;padding:6px 8px;margin:0 0 10px;line-height:1.6}
 #type-hint{transition:.2s}
 
 /* ============ 画布内编辑器（激活函数 / 权重 / 偏置） ============ */
