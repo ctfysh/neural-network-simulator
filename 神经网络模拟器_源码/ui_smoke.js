@@ -436,6 +436,39 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   api.drawSignal();
   assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))), 'multi constant columns: no NaN pixels');
 
+  // —— 多维序列任务（multiseq）——
+  api.setNetType('lstm');
+  taskEl.value = 'multiseq';
+  api.genData();
+  assert(api.data.inDim === 2 && api.data.outDim === 2, 'multiseq data is 2→2');
+  assert(api.seq.samples.length >= 1 && api.seq.samples[0].x.length === api.seq.T, 'multiseq windows of length T');
+  assert(api.seq.samples[0].x.every(r => r.length === 2) && api.seq.samples[0].y.every(r => r.length === 2), 'multiseq rows are 2-wide');
+  const fw = api.seq.forwardSeq(api.seq.samples[0].x);
+  assert(fw.length === api.seq.T && fw[api.seq.T - 1].length === 2, 'multiseq forward outputs 2 channels');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'multiseq oneEpoch finite');
+  api.drawSignal();
+  const sk = api.SIG.curves.map(c => c.key);
+  assert(sk.includes('raw1') && sk.includes('raw2') && sk.includes('pred1') && sk.includes('pred2'), 'seq multi view keys raw1-2/pred1-2');
+  assert(!sk.includes('raw') && !sk.includes('pred'), 'seq multi view does not reuse old keys');
+  const sinfo = getEl('pred-info').innerHTML;
+  assert(sinfo.includes('预测') && sinfo.includes('目标') && sinfo.includes('y1'), 'seq multi pred-info per channel');
+  // 单通道序列保持原样
+  taskEl.value = 'sine'; api.genData(); api.drawSignal();
+  const sk2 = api.SIG.curves.map(c => c.key);
+  assert(sk2.includes('raw') && sk2.includes('pred') && !sk2.includes('raw1'), 'sine keeps single-channel keys');
+  // 数据短于窗口 → 回退样本按通道宽度构造（Review Focus #4）
+  // 注意：T 取自 seq.T（buildNetwork 内才从 seq-T 元素重读，app.js:594），必须经 buildNetwork 驱动
+  taskEl.value = 'multiseq'; api.genData();
+  api.data.xs = api.data.xs.slice(0, 5); api.data.ys = api.data.ys.slice(0, 5);
+  Object.assign(getEl('seq-T'), { value: '30' });
+  api.buildNetwork();
+  const fb = api.seq.samples[0];
+  assert(api.seq.T === 30 && api.seq.samples.length === 1 && fb.x.length === 30 && fb.x.every(r => r.length === 2) && fb.y.every(r => r.length === 2), 'fallback sample is 2-wide when no window fits');
+  api.drawSignal();
+  assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.vx) && Number.isFinite(p.vy))), 'fallback multi-channel draws without NaN');
+  Object.assign(getEl('seq-T'), { value: '8' });
+  api.buildNetwork();
+
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
 })().catch(e => { console.error('HARNESS ERROR', e); process.exit(1); });

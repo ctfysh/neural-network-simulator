@@ -480,7 +480,7 @@ function targetFn(name, x) {
 }
 function syncDataControls() {
   const task = document.getElementById('data-task');
-  const seqOnly = ['next', 'sine'];
+  const seqOnly = ['next', 'sine', 'multiseq'];
   [...task.options].forEach(o => { o.disabled = isSeq() ? !seqOnly.includes(o.value) : seqOnly.includes(o.value); });
   if (isSeq() && !seqOnly.includes(task.value)) task.value = 'sine';
   if (!isSeq() && seqOnly.includes(task.value)) task.value = task.dataset.prev || 'regression';
@@ -499,7 +499,7 @@ function genData() {
   data.task = task;
   data.xs = []; data.ys = [];
   if (isSeq()) {
-    data.inDim = 1; data.outDim = 1;
+    if (task === 'multiseq') { data.inDim = 2; data.outDim = 2; } else { data.inDim = 1; data.outDim = 1; }
     data.nSeq = Math.max(1, Math.round(n / 20));
     if (task === 'next') {
       // 一条长序列：x_{t+1} = sin(2 x_t) + 噪声
@@ -507,6 +507,18 @@ function genData() {
       for (let i = 0; i < Math.max(40, n); i++) {
         const nx = Math.sin(v * 2) + randn() * noise;
         data.xs.push([v]); data.ys.push([nx]); v = nx;
+      }
+    } else if (task === 'multiseq') {
+      // 多维序列：输入 c1=sin(0.3t+φ)、c2=cos(0.13t+φ₂)；输出 y1=c1 的下一步（时序依赖）、y2=瞬时混合
+      for (let s = 0; s < data.nSeq; s++) {
+        const ph = Math.random() * 6.28, ph2 = Math.random() * 6.28;
+        const len = Math.max(12, Math.floor(Math.max(40, n) / data.nSeq));
+        for (let i = 0; i < len; i++) {
+          const c1 = Math.sin(0.3 * i + ph), c2 = Math.cos(0.13 * i + ph2);
+          data.xs.push([c1, c2]);
+          data.ys.push([Math.sin(0.3 * (i + 1) + ph) + randn() * noise,
+                        0.5 * c1 + 0.5 * c2 + randn() * noise]);
+        }
       }
     } else {
       for (let s = 0; s < data.nSeq; s++) {
@@ -624,12 +636,19 @@ function makeSeqSamples() {
   const T = seq.T;
   const flat = data.xs.map(r => r[0]);
   const tgt = data.ys.map(r => r[0]);
-  seq.series = flat;
-  seq.targetSeries = tgt;
+  const multi = data.inDim > 1 || data.outDim > 1;
+  seq.series = multi ? data.xs : flat;
+  seq.targetSeries = multi ? data.ys : tgt;
   seq.samples = [];
   const ts = document.getElementById('data-task').value;
   seq.task = ts;
-  if (ts === 'next') {
+  if (ts === 'multiseq') {
+    // 多维序列：保留整行（多通道），切分方式与 sine 相同
+    const per = data.nSeq ? Math.max(4, Math.floor(data.xs.length / Math.max(1, data.nSeq))) : 1;
+    for (let s = 0; s + T <= data.xs.length; s += per) {
+      seq.samples.push({ x: data.xs.slice(s, s + T), y: data.ys.slice(s, s + T), start: s });
+    }
+  } else if (ts === 'next') {
     for (let s = 0; s + T < flat.length; s++) {
       seq.samples.push({
         x: flat.slice(s, s + T).map(v => [v]),
@@ -648,7 +667,12 @@ function makeSeqSamples() {
       });
     }
   }
-  if (!seq.samples.length) seq.samples.push({ x: Array.from({ length: T }, () => [0]), y: Array.from({ length: T }, () => [0]), start: 0 });
+  // 空回退样本按通道宽度构造（单通道任务仍得 [0]，行为不变；多通道任务避免绘制时取列得 undefined）
+  if (!seq.samples.length) seq.samples.push({
+    x: Array.from({ length: T }, () => Array(Math.max(1, data.inDim)).fill(0)),
+    y: Array.from({ length: T }, () => Array(Math.max(1, data.outDim)).fill(0)),
+    start: 0
+  });
   seq.si = 0;
 }
 
@@ -929,6 +953,7 @@ function drawSeqSignal() {
   ctxS.clearRect(0, 0, W, H);
   const sm = seq.samples && seq.samples[seq.si || 0];
   if (!sm) { ctxS.fillStyle = '#a1a1aa'; ctxS.font = '10px sans-serif'; ctxS.fillText('数据太短，请增加样本数或减小时间步', 10, H / 2); return; }
+  if ((data.inDim || 1) > 1 || (data.outDim || 1) > 1) { drawSeqMulti(sm); return; }
   const T = sm.x.length;
   const series = (seq.targetSeries && seq.targetSeries.length) ? seq.targetSeries : (seq.series || []);
   const N = Math.max(1, series.length - 1);
@@ -967,6 +992,73 @@ function drawSeqSignal() {
     const s = SIG.sel ? `　｜ 已选：${SIG_NAMES[SIG.sel] || SIG.sel}（Esc 取消）` : '';
     document.getElementById('pred-info').innerHTML =
       `窗口#${(seq.si || 0) + 1}/${seq.samples.length} · 预测 x${sub(last + 1)}=${pred[last][0].toFixed(3)} · 真实=${sm.y[last][0].toFixed(3)}<span class="sig-tip">点击图框内曲线可选中</span>${s}`;
+  }
+  sigPrune();
+  drawSigProbe();
+  _drawAll();
+}
+
+/* 多通道序列信号图：多维序列任务下按输入/输出通道各画一条曲线（raw1../pred1..），每通道独立归一化 */
+function drawSeqMulti(sm) {
+  const W = cvSig._w, H = cvSig._h;
+  const T = sm.x.length;
+  const series = seq.series || [];                 // multiseq 下为二维行
+  // 前向当前窗口（存缓存供主画布显示激活/门控）
+  seq.resetState();
+  const pred = seq.forwardSeq(sm.x, true);
+  const nIn = data.inDim || 1, nOut = data.outDim || 1;
+  const N = Math.max(1, series.length - 1);
+  const sxIdx = i => 10 + Math.max(0, Math.min(N, i)) / N * (W - 20);
+  const start = sm.start || 0;
+  // multiseq 逐点对齐（同一 t），窗口高亮公式与单通道版一致
+  const tgtIdx = i => start + i;
+  // 高亮当前窗口
+  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
+  ctxS.fillStyle = 'rgba(99,102,241,.08)';
+  ctxS.fillRect(Math.min(winLo, winHi), 4, Math.max(2, Math.abs(winHi - winLo)), H - 8);
+  // 每通道独立 min-max + 10% 边距 + 1e-6/||0.5 双重保护（同 drawMultiSignal）
+  const mkScale = vals => {
+    const mm = minMax(vals);
+    const mg = (mm.mx - mm.mn) * 0.1 || 0.5;
+    const mn = mm.mn - mg;
+    return { mn, span: Math.max(1e-6, (mm.mx + mg) - mn) };
+  };
+  const yOf = (c, v) => H - 8 - (v - c.mn) / c.span * (H - 16);
+  // 输入通道：绿系细线（1px）画整条序列列；未选中时淡绿（同单通道 raw 的处理）
+  const RAW_COLORS = ['#22c55e', '#4ade80', '#86efac'];
+  if (series.length > 1) {
+    for (let k = 0; k < nIn; k++) {
+      const key = 'raw' + (k + 1);
+      SIG_COLORS[key] = RAW_COLORS[k % 3];
+      const sc = mkScale(series.map(r => r[k]));
+      const pts = series.map((r, i) => ({ x: sxIdx(i), y: yOf(sc, r[k]), i, vx: i, vy: r[k] }));
+      ctxS.beginPath(); pts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
+      sigAdd(key, pts, { kind: 'raw' });
+      if (SIG.sel === key || SIG.hover === key) sigStroke(key, 1);
+      else { ctxS.strokeStyle = 'rgba(34,197,94,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
+    }
+  }
+  // 输出通道：预测琥珀线（2px）+ 标签绿散点（不 sigAdd）；范围 = 标签列 ∪ 预测列，防止预测越界出画
+  const PRED_COLORS = ['#f59e0b', '#fbbf24', '#fde68a'];
+  for (let m = 0; m < nOut; m++) {
+    const key = 'pred' + (m + 1);
+    SIG_COLORS[key] = PRED_COLORS[m % 3];
+    const sc = mkScale(sm.y.map(r => r[m]).concat(pred.map(r => r[m])));
+    const ppts = pred.map((r, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: yOf(sc, r[m]), i: idx, vx: idx, vy: r[m] }; });
+    ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
+    sigAdd(key, ppts, { kind: 'pred' });
+    sigStroke(key, 2);
+    ctxS.fillStyle = 'rgba(34,197,94,.9)';
+    sm.y.forEach((r, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), yOf(sc, r[m]), 2, 0, 7); ctxS.fill(); });
+  }
+  // 信息栏：仅无探针时写；逐输出通道显示 预测/目标；尾部沿用单通道版的提示与已选后缀
+  const last = T - 1;
+  if (!SIG.probe) {
+    const s = SIG.sel ? `　｜ 已选：${SIG_NAMES[SIG.sel] || SIG.sel}（Esc 取消）` : '';
+    const segs = [];
+    for (let m = 0; m < nOut; m++) segs.push(`y${m + 1} 预测=${pred[last][m].toFixed(3)}/目标=${sm.y[last][m].toFixed(3)}`);
+    document.getElementById('pred-info').innerHTML =
+      `窗口#${(seq.si || 0) + 1}/${seq.samples.length} · ${segs.join(' · ')}<span class="sig-tip">点击图框内曲线可选中</span>${s}`;
   }
   sigPrune();
   drawSigProbe();
