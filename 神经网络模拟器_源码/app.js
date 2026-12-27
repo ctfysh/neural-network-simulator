@@ -528,6 +528,15 @@ function genData() {
       data.xs.push([x]);
       data.ys.push([targetFn(fn, x) + randn() * noise]);
     }
+  } else if (task === 'multi') {
+    // 多维回归：y1 非线性（依赖 x1/x2），y2 线性（依赖 x1/x3）；x1 被两输出共享
+    data.inDim = 3; data.outDim = 2;
+    for (let i = 0; i < n; i++) {
+      const x1 = -2 + 4 * Math.random(), x2 = -2 + 4 * Math.random(), x3 = -2 + 4 * Math.random();
+      data.xs.push([x1, x2, x3]);
+      data.ys.push([Math.sin(x1) + 0.5 * x2 + randn() * noise,
+                    0.4 * x1 + 0.6 * x3 + randn() * noise]);
+    }
   } else {
     data.inDim = 2; data.outDim = 1;
     for (let i = 0; i < n; i++) {

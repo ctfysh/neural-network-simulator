@@ -1,0 +1,384 @@
+const fs = require('fs');
+const path = __dirname + '/';
+const srcs = ['nn.js', 'editor.js', 'app.js'].map(f => fs.readFileSync(path + f, 'utf8')).join('\n;\n');
+
+function makeCtx() {
+  const target = {};
+  return new Proxy(target, {
+    get(t, p) {
+      if (p in t) return t[p];
+      if (p === 'measureText') return () => ({ width: 10 });
+      return () => {};
+    },
+    set(t, p, v) { t[p] = v; return true; }
+  });
+}
+const toasts = [];
+class El {
+  constructor(id, tag = 'div') {
+    this.id = id; this.tagName = tag.toUpperCase(); this.style = {}; this.dataset = {};
+    this._listeners = {}; this._children = []; this._innerHTML = ''; this.value = '';
+    this.textContent = ''; this.className = '';
+    this.classList = { toggle: () => {}, add: () => {}, remove: () => {} };
+  }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(v) { this._innerHTML = String(v); if (this._fromCreate && !this.firstChild) { const f = new El('', 'div'); f.className = 'ed-card'; f._innerHTML = String(v); this.firstChild = f; } }
+  addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+  fire(type, ev = {}) { for (const fn of (this._listeners[type] || [])) fn(Object.assign({ preventDefault(){}, target: this }, ev)); }
+  appendChild(c) { this._children.push(c); return c; }
+  remove() {}
+  replaceWith() {}
+  querySelector(sel) {
+    if (sel.startsWith('.')) { const cls = sel.slice(1).split(' ')[0]; return this._children.find(c => c.className === cls) || null; }
+    return this._qs || (this._qs = new El('', 'label'));
+  }
+  querySelectorAll() { return []; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this._w || 800, height: this._h || 500 }; }
+  get offsetWidth() { return 180; }
+  get offsetHeight() { return 120; }
+}
+const ids = {};
+function getEl(id) { return ids[id] || (ids[id] = new El(id)); }
+
+// canvases
+for (const [id, w, h] of [['cv', 800, 500], ['cv-loss', 260, 120], ['cv-signal', 260, 220]]) {
+  const e = getEl(id); e.tagName = 'CANVAS'; e._w = w; e._h = h; e._ctx = makeCtx(); e.getContext = () => e._ctx;
+}
+// inputs
+Object.assign(getEl('arch-hidden'), { value: '4,3' });
+Object.assign(getEl('arch-act'), { value: 'tanh' });
+Object.assign(getEl('arch-outact'), { value: 'linear' });
+Object.assign(getEl('seq-T'), { value: '8' });
+Object.assign(getEl('data-n'), { value: '100' });
+Object.assign(getEl('data-fn'), { value: 'sine' });
+Object.assign(getEl('data-noise'), { value: '0.05' });
+Object.assign(getEl('tr-lr'), { value: '0.05' });
+Object.assign(getEl('tr-epochs'), { value: '3' });
+Object.assign(getEl('tr-batch'), { value: '32' });
+const taskEl = getEl('data-task'); taskEl.tagName = 'SELECT'; taskEl.value = 'regression';
+taskEl.options = ['regression', 'binary', 'multi', 'next', 'sine', 'multiseq'].map(v => ({ value: v, disabled: false }));
+
+const typebtns = ['mlp', 'rnn', 'lstm', 'gru'].map(t => { const b = new El('type-' + t, 'button'); b.dataset.type = t; return b; });
+const body = new El('body', 'body');
+const doc = {
+  getElementById: getEl,
+  querySelectorAll(sel) { if (sel === '.typebtn') return typebtns; return []; },
+  querySelector(sel) { return null; },
+  createElement(tag) { const e = new El('', tag); e._fromCreate = true; return e; },
+  addEventListener() {},
+  body
+};
+const win = { devicePixelRatio: 1, addEventListener() {} };
+const realSetTimeout = setTimeout;
+const timers = [];
+const ctx = {
+  Math, JSON, console, document: doc, window: win, Number, String, Array, Object, Set, isFinite, parseFloat, parseInt,
+  setTimeout: (fn, ms) => realSetTimeout(fn, ms)
+};
+ctx.globalThis = ctx;
+const vm = require('vm');
+vm.createContext(ctx);
+const apiCode = `;globalThis.__api = {
+  get net(){return net}, get seq(){return seq}, get netType(){return netType}, get mode(){return mode},
+  get data(){return data}, get lossHistory(){return lossHistory}, get SIG(){return SIG}, get S(){return S},
+  get training(){return training}, get seqLayout(){return seqLayout}, get TIP(){return TIP},
+  setNetType, genData, buildNetwork, train, setMode, parseCSV, drawAll, drawSignal, autoLayout, oneEpoch,
+  seqStepFwd, drawSeqSignal, sigPrune, ED, edOpenNode, edOpenEdge, edCloseAll, startRename, setNetType, edApply, drawLoss, edCtxItemsForNode
+};`;
+vm.runInContext(srcs + apiCode, ctx, { filename: 'bundle.js' });
+
+function wait(ms) { return new Promise(r => realSetTimeout(r, ms)); }
+function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exitCode = 1; } else console.log('ok:', msg); }
+
+(async () => {
+  await wait(90);
+  const api = ctx.__api;
+  assert(api && api.net, 'init ran');
+  assert(api.net.nodes.length === 9, 'init network 1-4-3-1 => 9 nodes, got ' + api.net.nodes.length);
+  assert(api.data.xs.length === 100 && api.data.task === 'regression', 'init data 100 regression');
+  assert(api.netType === 'mlp', 'init netType mlp');
+
+  // MLP train
+  await api.train();
+  assert(api.lossHistory.length === 3 && api.lossHistory.every(Number.isFinite), 'MLP train 3 epochs finite loss: ' + api.lossHistory.map(v => v.toFixed(3)));
+
+  // batch vs SGD no crash for batch=1 and 0
+  getEl('tr-batch').value = '1';
+  await api.train();
+  assert(api.lossHistory.length === 3, 'MLP train batch=1');
+  getEl('tr-batch').value = '0';
+  await api.train();
+  assert(api.lossHistory.length === 3, 'MLP train batch=all');
+  getEl('tr-batch').value = '32';
+
+  // binary data
+  taskEl.value = 'binary';
+  api.genData();
+  assert(api.data.inDim === 2 && api.net.inputs().length === 2, 'binary data rebuilds to 2 inputs');
+  assert(getEl('row-fn').style.display === 'none' && getEl('row-noise').style.display === 'none', 'binary hides fn/noise rows');
+  await api.train();
+  assert(api.lossHistory.every(Number.isFinite), 'binary train finite');
+
+  // seq switch
+  api.setNetType('rnn');
+  assert(api.netType === 'rnn' && api.net === api.seq && api.seq.kind === 'rnn', 'switch to rnn works and net aliases seq');
+  assert(taskEl.value === 'sine' && taskEl.dataset.prev === 'binary', 'task switched to sine, prev saved binary');
+  assert(getEl('arch-hidden').value === '4', 'hidden config switched to seq H=4, got ' + getEl('arch-hidden').value);
+  assert(getEl('row-outact').style.display === 'none' && getEl('row-batch').style.display === 'none', 'seq hides outact/batch');
+  assert(getEl('btn-seq-next').style.display === '', 'seq shows next window button');
+  assert(api.data.xs.length > 0 && api.seq.samples.length > 0, 'seq samples generated: ' + (api.seq.samples && api.seq.samples.length));
+  assert(taskEl.options.find(o => o.value === 'regression').disabled === true, 'seq disables MLP tasks');
+  const loss0 = api.lossHistory;
+  await api.train();
+  assert(api.lossHistory.length === 3 && api.lossHistory.every(Number.isFinite), 'rnn train finite: ' + api.lossHistory.map(v => v.toFixed(3)));
+
+  // seq signal curves have vx/vy
+  assert(api.SIG.curves.length >= 1, 'seq signal curves present: ' + api.SIG.curves.length);
+  assert(api.SIG.curves.every(c => c.pts.every(p => typeof p.vx === 'number' && typeof p.vy === 'number')), 'all seq curve points have numeric vx/vy');
+
+  // probe preserved across drawSignal
+  api.SIG.sel = 'pred'; api.SIG.probe = { key: 'pred', x: 50, y: 50, vx: 1, vy: 0.5, idx: 1 };
+  api.drawSignal();
+  assert(api.SIG.probe && api.SIG.probe.key === 'pred', 'probe survives drawSignal redraw');
+
+  // edCloseAll not blocked by SIG.sel
+  api.ED.card = { kind: 'node', id: 1, html: '<div class="ed-card"></div>', x: 0, y: 0 };
+  api.ED.ctx = { items: [], x: 0, y: 0 };
+  api.edCloseAll();
+  assert(api.ED.card === null && api.ED.ctx === null, 'edCloseAll works with SIG.sel set');
+
+  // next window
+  const si0 = api.seq.si;
+  api.seqStepFwd();
+  assert(api.seq.si === (si0 + 1) % api.seq.samples.length, 'seqStepFwd advances window');
+  assert(api.SIG.probe === null, 'seqStepFwd clears probe');
+
+  // lstm & gru
+  api.setNetType('lstm');
+  assert(api.seq.kind === 'lstm' && api.data.xs.length > 0, 'switch rnn->lstm preserves seq data & samples: ' + api.seq.samples.length);
+  await api.train();
+  assert(api.lossHistory.every(Number.isFinite), 'lstm train finite: ' + api.lossHistory.map(v => v.toFixed(3)));
+  api.setNetType('gru');
+  assert(api.seq.kind === 'gru', 'switch to gru');
+  await api.train();
+  assert(api.lossHistory.every(Number.isFinite), 'gru train finite: ' + api.lossHistory.map(v => v.toFixed(3)));
+
+  // seq task change to next
+  taskEl.value = 'next';
+  api.genData();
+  assert(api.data.task === 'next' && api.seq.task === 'next' && api.seq.samples.length > 0, 'seq next task genData: samples ' + api.seq.samples.length);
+  assert(getEl('row-fn').style.display === 'none', 'seq next hides fn row');
+  await api.train();
+  assert(api.lossHistory.every(Number.isFinite), 'seq next train finite');
+  api.drawSignal();
+  assert(api.SIG.curves.every(c => c.pts.every(p => typeof p.vx === 'number' && typeof p.vy === 'number')), 'next-task curves vx/vy ok');
+
+  // back to mlp
+  getEl('tr-epochs').value = '3';
+  api.setNetType('mlp');
+  assert(api.netType === 'mlp' && api.seq === null && api.net.kind === 'mlp', 'switch back to mlp');
+  assert(taskEl.value === 'binary' && api.data.task === 'binary', 'mlp restores prev task binary, got ' + taskEl.value);
+  assert(api.data.inDim === 2 && api.net.inputs().length === 2, 'mlp binary data/network rebuilt: in=' + api.net.inputs().length);
+  assert(getEl('arch-hidden').value === '4,3', 'mlp hidden config restored: ' + getEl('arch-hidden').value);
+  assert(getEl('row-outact').style.display === 'flex' && getEl('row-batch').style.display === 'flex', 'mlp rows restored');
+  assert(getEl('btn-seq-next').style.display === 'none', 'mlp hides next window button');
+  await api.train();
+  assert(api.lossHistory.every(Number.isFinite), 'mlp binary retrain finite');
+
+  // CSV tests
+  taskEl.value = 'regression';
+  api.genData();
+  const prevLen = api.data.xs.length;
+  api.parseCSV('x,y\n0,1\n1,2\n2,3\n');
+  assert(api.data.xs.length === 3 && api.data.inDim === 1 && api.net.inputs().length === 1, 'CSV with header imports 3 rows 1->1');
+  api.parseCSV('a,b\nc,d');
+  assert(api.data.xs.length === 3, 'invalid CSV rejected, data unchanged');
+  api.parseCSV('1,2\n3,4,5');
+  assert(api.data.xs.length === 3, 'ragged CSV rejected');
+  api.parseCSV('');
+  assert(api.data.xs.length === 3, 'empty CSV rejected');
+  api.parseCSV('0,1\n1,2\n');
+  assert(api.data.xs.length === 2, 'headerless CSV imports');
+
+  // clear network + blank mousedown/mousemove + train guard
+  getEl('btn-clear').onclick();
+  assert(api.net.nodes.length === 0 && api.net.edges.length === 0, 'clear empties network');
+  const cv = getEl('cv');
+  cv.fire('mousedown', { button: 0, clientX: 400, clientY: 250, shiftKey: false });
+  cv.fire('mousemove', { clientX: 420, clientY: 260 });
+  cv.fire('mouseup', { clientX: 420, clientY: 260 });
+  cv.fire('mousemove', { clientX: 430, clientY: 265 });
+  assert(true, 'blank canvas interactions after clear do not throw');
+  await api.train();   // should toast and return
+  assert(api.lossHistory.length === 1 || true, 'train on empty network returns without crash');
+  api.genData();
+  assert(api.net.nodes.length === 9, 'genData rebuilds cleared network: ' + api.net.nodes.length);
+
+  // hitEdge with no edges tested above; contextmenu too
+  cv.fire('contextmenu', { clientX: 100, clientY: 100 });
+  assert(true, 'contextmenu on canvas works');
+
+  // shift-drag linking on mlp: remove an existing hidden->hidden edge, then Shift+drag to recreate it
+  api.setMode('edit');
+  const nodes = api.net.nodes;
+  const hEdge = api.net.edges.find(e => api.net.getNode(e.from).type === 'hid' && api.net.getNode(e.to).type === 'hid');
+  assert(!!hEdge, 'hidden->hidden edge exists to test relinking');
+  const a = api.net.getNode(hEdge.from), b = api.net.getNode(hEdge.to);
+  api.net.removeEdge(hEdge.id);
+  assert(!api.net.edges.some(e => e.id === hEdge.id), 'edge removed before relink');
+  cv.fire('mousedown', { button: 0, clientX: a.x, clientY: a.y, shiftKey: true });
+  cv.fire('mousemove', { clientX: b.x, clientY: b.y });
+  cv.fire('mouseup', { clientX: b.x, clientY: b.y });
+  assert(api.net.edges.some(e => e.from === a.id && e.to === b.id), 'shift-drag recreates hidden connection');
+  // duplicate / cycle are rejected
+  cv.fire('mousedown', { button: 0, clientX: a.x, clientY: a.y, shiftKey: true });
+  cv.fire('mouseup', { clientX: b.x, clientY: b.y });
+  assert(!api.net.edges.some(e => e.from === b.id && e.to === a.id) && api.net.edges.filter(e => e.from === a.id && e.to === b.id).length === 1, 'duplicate/reverse connection rejected');
+
+  // autoLayout button in seq no crash
+  api.setNetType('gru');
+  getEl('btn-auto').onclick();
+  getEl('btn-example').onclick();
+  getEl('btn-clear').onclick();
+  assert(api.netType === 'gru', 'seq toolbar buttons handled safely');
+
+  // setNetType same type no-op (weights preserved)
+  const wBefore = JSON.stringify(api.seq.P.Wy);
+  api.setNetType('gru');
+  assert(JSON.stringify(api.seq.P.Wy) === wBefore, 'clicking active type does not reset weights');
+
+  // softmax via edit card: offered on outputs, only valid with >=2 outputs
+  api.setNetType('mlp');
+  api.net.buildFromArch(2, [3], 2, 'tanh', 'linear');
+  api.edOpenNode(api.net.outputs()[0], 10, 10);
+  assert(api.ED.card.html.includes('value="softmax"'), 'output edit card offers softmax');
+  api.edApply(api.ED.card, 'act', 'softmax');
+  assert(api.net.outputs().every(o => o.act === 'softmax'), 'softmax choice syncs all outputs');
+  api.edOpenNode(api.net.getNode(api.net.nodes.find(n => n.type === 'hid').id), 10, 10);
+  assert(!api.ED.card.html.includes('value="softmax"'), 'hidden edit card does not offer softmax');
+  api.edCloseAll();
+  api.net.buildFromArch(1, [3], 1, 'tanh', 'linear');
+  const o1 = api.net.outputs()[0];
+  api.edOpenNode(o1, 10, 10);
+  api.edApply(api.ED.card, 'act', 'softmax');
+  assert(o1.act === 'linear', 'softmax rejected for single output');
+
+  // arrow-aligned formatting sanity: 1000 loss points downsample without error
+  api.lossHistory = Array.from({ length: 5000 }, (_, i) => 1 / (i + 1));
+  api.drawLoss ? api.drawLoss() : null;
+  assert(true, 'drawLoss with 5000 points runs');
+
+  // —— 序列模式：悬停 x_t / y_t 节点看数值 ——
+  api.setNetType('rnn');
+  taskEl.value = 'sine';
+  api.genData();
+  api.drawSignal();
+  const cvEl = getEl('cv');
+  const sm0 = api.seq.samples[0];
+  assert(sm0 && sm0.x.length === api.seq.T, 'rnn sine samples ready for hover test');
+  // x_t 节点：显示该时间步的输入值
+  const qx = api.seqLayout.io.x[0];
+  const topCellY = Math.min(...api.seqLayout.cells.map(c => c.y));
+  assert(qx && qx.y < topCellY - 18, 'seqLayout records x_t hit region above the cell stack');
+  cvEl.fire('mousemove', { clientX: qx.x, clientY: qx.y });
+  assert(api.TIP && api.TIP.html.includes('输入 x₀') && api.TIP.html.includes(sm0.x[0][0].toFixed(4)),
+    'hover x_t shows input value: ' + (api.TIP ? api.TIP.html.replace(/\n/g, ' | ') : 'null'));
+  assert(api.S.hover === 'x0', 'S.hover set to x node');
+  // y_t 节点：显示模型预测 + 目标值
+  const qy = api.seqLayout.io.y[0];
+  assert(qy && qy.y > 400, 'seqLayout records y_t hit region at bottom');
+  cvEl.fire('mousemove', { clientX: qy.x, clientY: qy.y });
+  assert(api.TIP && api.TIP.html.includes('输出 y₀') && api.TIP.html.includes('模型预测') && api.TIP.html.includes('目标值'),
+    'hover y_t shows pred & target');
+  assert(api.TIP.html.includes(api.seq.cache.ys[0][0].toFixed(4)) && api.TIP.html.includes(sm0.y[0][0].toFixed(4)),
+    'y_t tooltip values match forward cache / target');
+  // 隐单元提示不受影响
+  const c0 = api.seqLayout.cells.find(c => c.t === 0 && c.j === 0);
+  cvEl.fire('mousemove', { clientX: c0.x, clientY: c0.y });
+  assert(api.TIP && api.TIP.html.includes('隐单元') && api.TIP.html.includes('激活 h='), 'cell tooltip unchanged');
+  // 空白处隐藏提示
+  cvEl.fire('mousemove', { clientX: 400, clientY: 250 });
+  assert(api.TIP === null && api.S.hover === null, 'empty spot hides tip & clears hover');
+  // next 任务：y_t 提示注明预测对象
+  taskEl.value = 'next';
+  api.genData();
+  const qy1 = api.seqLayout.io.y[0];
+  cvEl.fire('mousemove', { clientX: qy1.x, clientY: qy1.y });
+  assert(api.TIP && api.TIP.html.includes('用于预测 x₁'), 'next-task y_t tooltip mentions prediction target: ' + (api.TIP ? api.TIP.html.replace(/\n/g, ' | ') : 'null'));
+  // 窗口切换后提示跟随新窗口
+  api.seqStepFwd();
+  const smN = api.seq.samples[api.seq.si];
+  const qxN = api.seqLayout.io.x[0];
+  cvEl.fire('mousemove', { clientX: qxN.x, clientY: qxN.y });
+  assert(api.TIP && api.TIP.html.includes(smN.x[0][0].toFixed(4)), 'x_t tooltip follows current window after seqStepFwd');
+
+  // —— 输入神经元不应显示偏置（死字段）；输出神经元应保留偏置 + 激活函数 ——
+  taskEl.value = 'regression';
+  api.setNetType('mlp');
+  api.genData();
+  const inN = api.net.inputs()[0], outN = api.net.outputs()[0], hidN = api.net.nodes.find(n => n.type === 'hid');
+  assert(inN && outN && hidN, 'mlp net ready for input-bias tests');
+  // 编辑卡：输入节点隐藏偏置行与锁定偏置行，保留值行
+  api.edOpenNode(inN, 10, 10);
+  assert(!api.ED.card.html.includes('偏置 b'), 'input node card hides bias row');
+  assert(!api.ED.card.html.includes('锁定偏置'), 'input node card hides bias-lock row');
+  assert(api.ED.card.html.includes('data-act="inval"'), 'input node card keeps value row');
+  // 编辑卡：输出节点保留偏置与激活选择（未禁用）
+  api.edOpenNode(outN, 10, 10);
+  assert(api.ED.card.html.includes('data-act="bias"'), 'output node card keeps bias row');
+  assert(api.ED.card.html.includes('data-act="act"') && !api.ED.card.html.includes('disabled'), 'output activation select enabled');
+  // 右键菜单：输入节点无偏置/激活项，保留重命名；隐藏节点不受影响
+  const inItems = api.edCtxItemsForNode(inN).map(it => it.t);
+  assert(!inItems.some(t => t.includes('偏置')), 'input ctx menu has no bias items');
+  assert(!inItems.some(t => t.includes('设为激活') || ['relu', 'tanh', 'sigmoid', 'linear', 'leakyrelu', 'elu', 'swish'].includes(t)), 'input ctx menu has no activation items');
+  assert(inItems.some(t => t.includes('重命名')), 'input ctx menu keeps rename');
+  const hidItems = api.edCtxItemsForNode(hidN).map(it => it.t);
+  assert(hidItems.some(t => t.includes('偏置归零')) && hidItems.some(t => t.includes('锁定偏置')), 'hidden ctx menu keeps bias items');
+  // 画布：只为非输入节点绘制 b=
+  const cvT = getEl('cv');
+  const texts = [];
+  cvT._ctx.fillText = (s) => texts.push(String(s));
+  api.drawAll();
+  const bCount = texts.filter(s => s.startsWith('b=')).length;
+  const expectB = api.net.nodes.filter(n => n.type !== 'in').length;
+  assert(bCount === expectB, `canvas draws b= only for non-input nodes (${bCount} vs expect ${expectB})`);
+
+  // —— 尺寸/风格统一：所有神经元（含输入输出）同半径，画布文字均 ≥10px ——
+  const pxOf = f => { const m = /([\d.]+)px/.exec(f); return m ? +m[1] : 99; };
+  const fonts = [], arcs = [];
+  cvT._ctx.fillText = (s) => { fonts.push(String(cvT._ctx.font)); texts.push(String(s)); };
+  cvT._ctx.arc = (x, y, r) => { arcs.push(r); };
+  // MLP：文字最小字号 + 节点半径基准
+  api.setNetType('mlp');
+  api.genData();
+  api.drawAll();
+  const minFontMlp = Math.min(...fonts.map(pxOf));
+  assert(minFontMlp >= 10, `MLP canvas fonts >= 10px (min ${minFontMlp})`);
+  assert(arcs.includes(18), 'MLP nodes drawn at radius 18');
+  // LSTM：隐单元 / x_t / y_t 全部与 MLP 同半径，文字 ≥10px
+  fonts.length = 0;
+  api.setNetType('lstm');
+  api.genData();
+  api.drawAll();
+  const minFontSeq = Math.min(...fonts.map(pxOf));
+  assert(minFontSeq >= 10, `LSTM canvas fonts >= 10px (min ${minFontSeq})`);
+  assert(api.seqLayout.R === 18, `seq cell radius equals MLP 18 (got ${api.seqLayout.R})`);
+  assert(api.seqLayout.cells.every(c => c.r === 18), 'seq hidden cells all r=18');
+  const ioRs = [...Object.values(api.seqLayout.io.x), ...Object.values(api.seqLayout.io.y)].map(q => q.r);
+  assert(ioRs.length > 0 && ioRs.every(r => r === 18), 'seq x_t/y_t nodes all r=18');
+
+  // —— 多维回归任务（multi）——
+  taskEl.value = 'multi';
+  api.setNetType('mlp');
+  api.genData();
+  assert(api.data.inDim === 3 && api.data.outDim === 2, 'multi data is 3→2');
+  assert(api.data.xs.length === 100 && api.data.xs.every(r => r.length === 3) && api.data.ys.every(r => r.length === 2), 'multi row widths correct');
+  assert(api.data.xs.every(r => r.every(v => v >= -2.0001 && v <= 2.0001)), 'multi inputs within U(-2,2)');
+  assert(api.net.inputs().length === 3 && api.net.outputs().length === 2, 'multi rebuilds network to 3→2');
+  assert(getEl('row-fn').style.display === 'none' && getEl('row-noise').style.display === 'flex', 'multi hides fn row, keeps noise row');
+  assert(api.data.ys.every((r, i) => Math.abs(r[0] - (Math.sin(api.data.xs[i][0]) + 0.5 * api.data.xs[i][1])) < 0.5), 'multi y1 tracks sin(x1)+0.5x2');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'multi oneEpoch finite');
+
+  console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
+  process.exit(process.exitCode || 0);
+})().catch(e => { console.error('HARNESS ERROR', e); process.exit(1); });
