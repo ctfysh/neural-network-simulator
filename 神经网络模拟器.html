@@ -197,11 +197,19 @@ select.ed-v { cursor: pointer; font-family: inherit; }
         <select id="data-task">
           <option value="regression">回归 (拟合曲线)</option>
           <option value="binary">二分类</option>
-          <option value="multi">多维回归 (3→2)</option>
+          <option value="multi">多维回归 (N→M)</option>
           <option value="next">序列预测 (下一步)</option>
           <option value="sine">序列拟合 (逐点)</option>
-          <option value="multiseq">多维序列 (2→2)</option>
+          <option value="multiseq">多维序列 (N→M)</option>
         </select>
+      </div>
+      <div class="row" id="row-indim">
+        <label>输入个数</label>
+        <input id="data-indim" type="number" value="3" min="1" max="8">
+      </div>
+      <div class="row" id="row-outdim">
+        <label>输出个数</label>
+        <input id="data-outdim" type="number" value="2" min="1" max="8">
       </div>
       <div class="row">
         <label>样本数</label>
@@ -223,7 +231,7 @@ select.ed-v { cursor: pointer; font-family: inherit; }
       <button id="btn-gen">随机生成数据</button>
       <button id="btn-import">导入 CSV</button>
       <input id="file-input" type="file" accept=".csv,.txt" style="display:none">
-      <p class="hint">CSV 格式：每行 <code>x,y</code>（回归）或 <code>x1,x2,...,label</code>。</p>
+      <p class="hint">CSV 格式：每行 <code>x,y</code>（回归）或 <code>x1,x2,...,label</code>。多维回归/多维序列下「输出个数」即 CSV 输出列数（取最后 M 列），其余列为输入；其他任务 CSV 输出固定 1 列。</p>
     </section>
 
     <section>
@@ -809,6 +817,25 @@ let netType = 'mlp';               // mlp | rnn | lstm | gru
 let mode = 'edit';                 // edit | run
 const S = { dragging: null, linking: null, hover: null, selEdge: null };
 let data = { xs: [], ys: [], inDim: 1, outDim: 1, task: 'regression' };
+const SEQ_TASKS = ['next', 'sine', 'multiseq'];
+const DIM_TASKS = ['multi', 'multiseq'];
+const DIM_STORE = { multi: [3, 2], multiseq: [2, 2] };
+let dimShownTask = null;           // 当前显示维度输入框的任务名（非维度任务为 null）
+function dimClamp(v, dflt) {
+  let n = Math.round(+v);
+  if (!Number.isFinite(n)) n = Math.round(+dflt);
+  if (!Number.isFinite(n)) n = 1;
+  return Math.max(1, Math.min(8, n));
+}
+function readTaskDims(task) {
+  const dflt = DIM_STORE[task] || [1, 1];
+  const inEl = document.getElementById('data-indim'), outEl = document.getElementById('data-outdim');
+  const inDim = dimClamp(inEl.value, dflt[0]);
+  const outDim = dimClamp(outEl.value, dflt[1]);
+  inEl.value = String(inDim); outEl.value = String(outDim);
+  DIM_STORE[task] = [inDim, outDim];
+  return [inDim, outDim];
+}
 let lossHistory = [];
 let training = false, stopFlag = false;
 const isSeq = () => netType !== 'mlp';
@@ -1284,11 +1311,20 @@ function targetFn(name, x) {
 }
 function syncDataControls() {
   const task = document.getElementById('data-task');
-  const seqOnly = ['next', 'sine', 'multiseq'];
-  [...task.options].forEach(o => { o.disabled = isSeq() ? !seqOnly.includes(o.value) : seqOnly.includes(o.value); });
-  if (isSeq() && !seqOnly.includes(task.value)) task.value = 'sine';
-  if (!isSeq() && seqOnly.includes(task.value)) task.value = task.dataset.prev || 'regression';
+  [...task.options].forEach(o => { o.disabled = isSeq() ? !SEQ_TASKS.includes(o.value) : SEQ_TASKS.includes(o.value); });
+  if (isSeq() && !SEQ_TASKS.includes(task.value)) task.value = 'sine';
+  if (!isSeq() && SEQ_TASKS.includes(task.value)) task.value = task.dataset.prev || 'regression';
   const v = task.value;
+  // 离开维度任务时先存档（覆盖改了框没生成、onchange 与 setNetType 三条离开路径）
+  if (dimShownTask && dimShownTask !== v) DIM_STORE[dimShownTask] = readTaskDims(dimShownTask);
+  if (DIM_TASKS.includes(v) && v !== dimShownTask) {
+    document.getElementById('data-indim').value = String(DIM_STORE[v][0]);
+    document.getElementById('data-outdim').value = String(DIM_STORE[v][1]);
+  }
+  dimShownTask = DIM_TASKS.includes(v) ? v : null;
+  const dimDisp = DIM_TASKS.includes(v) ? 'flex' : 'none';
+  document.getElementById('row-indim').style.display = dimDisp;
+  document.getElementById('row-outdim').style.display = dimDisp;
   document.getElementById('row-fn').style.display = (v === 'regression' || v === 'sine') ? 'flex' : 'none';
   document.getElementById('row-noise').style.display = (v === 'binary') ? 'none' : 'flex';
   data.task = v;
@@ -1303,7 +1339,7 @@ function genData() {
   data.task = task;
   data.xs = []; data.ys = [];
   if (isSeq()) {
-    if (task === 'multiseq') { data.inDim = 2; data.outDim = 2; } else { data.inDim = 1; data.outDim = 1; }
+    if (task === 'multiseq') { [data.inDim, data.outDim] = readTaskDims('multiseq'); } else { data.inDim = 1; data.outDim = 1; }
     data.nSeq = Math.max(1, Math.round(n / 20));
     if (task === 'next') {
       // 一条长序列：x_{t+1} = sin(2 x_t) + 噪声
@@ -1313,15 +1349,26 @@ function genData() {
         data.xs.push([v]); data.ys.push([nx]); v = nx;
       }
     } else if (task === 'multiseq') {
-      // 多维序列：输入 c1=sin(0.3t+φ)、c2=cos(0.13t+φ₂)；输出 y1=c1 的下一步（时序依赖）、y2=瞬时混合
+      // 多维序列：各输入通道以不同频率振荡；输出通道为下一时刻值或相邻通道混合
+      const inDim = data.inDim, outDim = data.outDim;
+      const freqs = Array.from({ length: inDim }, (_, k) => k === 0 ? 0.3 : 0.13 / k);
       for (let s = 0; s < data.nSeq; s++) {
-        const ph = Math.random() * 6.28, ph2 = Math.random() * 6.28;
+        const phs = Array.from({ length: inDim }, () => Math.random() * 6.28);
         const len = Math.max(12, Math.floor(Math.max(40, n) / data.nSeq));
         for (let i = 0; i < len; i++) {
-          const c1 = Math.sin(0.3 * i + ph), c2 = Math.cos(0.13 * i + ph2);
-          data.xs.push([c1, c2]);
-          data.ys.push([Math.sin(0.3 * (i + 1) + ph) + randn() * noise,
-                        0.5 * c1 + 0.5 * c2 + randn() * noise]);
+          const cs = freqs.map((f, k) => Math.sin(f * i + phs[k]));
+          data.xs.push(cs);
+          const ys = [];
+          for (let m = 0; m < outDim; m++) {
+            const a = Math.floor(m / 2) % inDim;
+            if (m % 2 === 0) {
+              ys.push(Math.sin(freqs[a] * (i + 1) + phs[a]) + randn() * noise);
+            } else {
+              const b = inDim > 1 ? (a + 1) % inDim : a;
+              ys.push(0.5 * cs[a] + 0.5 * cs[b] + randn() * noise);
+            }
+          }
+          data.ys.push(ys);
         }
       }
     } else {
@@ -1345,13 +1392,24 @@ function genData() {
       data.ys.push([targetFn(fn, x) + randn() * noise]);
     }
   } else if (task === 'multi') {
-    // 多维回归：y1 非线性（依赖 x1/x2），y2 线性（依赖 x1/x3）；x1 被两输出共享
-    data.inDim = 3; data.outDim = 2;
+    // 多维回归：输出通道由输入通道的非线性/线性组合得到
+    [data.inDim, data.outDim] = readTaskDims('multi');
     for (let i = 0; i < n; i++) {
-      const x1 = -2 + 4 * Math.random(), x2 = -2 + 4 * Math.random(), x3 = -2 + 4 * Math.random();
-      data.xs.push([x1, x2, x3]);
-      data.ys.push([Math.sin(x1) + 0.5 * x2 + randn() * noise,
-                    0.4 * x1 + 0.6 * x3 + randn() * noise]);
+      const xs = Array.from({ length: data.inDim }, () => -2 + 4 * Math.random());
+      data.xs.push(xs);
+      const ys = [];
+      for (let j = 0; j < data.outDim; j++) {
+        const a = Math.floor(j / 2) % data.inDim;
+        if (j % 2 === 0) {
+          const b = data.inDim > 1 ? (a + 1) % data.inDim : a;
+          ys.push(Math.sin(xs[a]) + 0.5 * xs[b] + randn() * noise);
+        } else {
+          let b = (a + 2) % data.inDim;
+          if (b === a && data.inDim > 1) b = (a + 1) % data.inDim;
+          ys.push(0.4 * xs[a] + 0.6 * xs[b] + randn() * noise);
+        }
+      }
+      data.ys.push(ys);
     }
   } else {
     data.inDim = 2; data.outDim = 1;
@@ -1388,12 +1446,27 @@ function parseCSV(text) {
   if (width < 2) { toast('CSV 每行至少需要 2 列（特征 + 目标）'); return; }
   if (!rows.every(numericRow)) { toast('CSV 含非数字内容，导入失败'); return; }
   if (!rows.every(r => r.length === width)) { toast('CSV 各行列数不一致，导入失败'); return; }
-  if (isSeq() && width !== 2) { toast('序列模式仅支持 2 列 CSV（x,y）'); return; }
+  // 输出列数可配置：多维任务读取输出个数并夹紧写回，其余任务固定 1 列输出
+  const curTask = document.getElementById('data-task').value;
+  const dimTask = DIM_TASKS.includes(curTask);
+  const oEl = document.getElementById('data-outdim');
+  let M = 1;
+  if (dimTask) { M = dimClamp(oEl.value, 1); oEl.value = String(M); }
+  if (width <= M) { toast(`CSV 列数(${width})必须大于输出个数(${M})，导入失败`); return; }
+  const inDim = width - M;
+  if (inDim > 8) { toast('CSV 输入列数超过上限 8，导入失败'); return; }
+  if (isSeq() && curTask === 'next' && width !== 2) { toast('序列预测 (下一步) 仅支持 2 列 CSV；多通道请改选「多维序列」'); return; }
   const nums = rows.map(r => r.map(Number));
-  const outDim = 1, inDim = width - outDim;
+  const outDim = M;
   data.xs = nums.map(r => r.slice(0, inDim));
   data.ys = nums.map(r => r.slice(inDim));
   data.inDim = inDim; data.outDim = outDim;
+  // 维度任务导入成功后回填维度存档与输入框，确保切回该任务时沿用导入维度
+  if (dimTask) {
+    DIM_STORE[curTask] = [inDim, outDim];
+    document.getElementById('data-indim').value = String(inDim);
+    oEl.value = String(outDim);
+  }
   if (isSeq()) {
     data.task = document.getElementById('data-task').value;
     data.nSeq = 0;                      // 导入数据视为单条连续序列，逐点滑窗
@@ -1446,7 +1519,7 @@ function makeSeqSamples() {
   seq.samples = [];
   const ts = document.getElementById('data-task').value;
   seq.task = ts;
-  if (ts === 'multiseq') {
+  if (multi) {
     // 多维序列：保留整行（多通道），切分方式与 sine 相同
     const per = data.nSeq ? Math.max(4, Math.floor(data.xs.length / Math.max(1, data.nSeq))) : 1;
     for (let s = 0; s + T <= data.xs.length; s += per) {
@@ -1574,11 +1647,86 @@ function drawLoss() {
   ctxL.fillText('min ' + mn.toFixed(3), pad, H - 4);
 }/* ================= 图表：信号与预测 ================= */
 /* ---- 曲线选中：SIG 保存本帧各曲线像素坐标，供命中检测 ---- */
-const SIG = { curves: [], sel: null, hover: null, probe: null };
+const SIG = { curves: [], sel: null, hover: null, probe: null, chips: [], chipHover: null, hidden: new Set(), groups: [] };
 const SIG_COLORS = { pred: '#f59e0b', real: '#22c55e', raw: '#22c55e' };
 const SIG_NAMES = { pred: '预测曲线', real: '真实值', raw: '原始序列' };
-function sigReset() { SIG.curves.length = 0; }   // 探针保留；数据集/权重变化处显式清空 SIG.probe
+function sigReset() { SIG.curves.length = 0; SIG.chips.length = 0; SIG.groups.length = 0; }   // 探针保留；数据集/权重变化处显式清空 SIG.probe
 function sigPrune() { if (SIG.sel && !SIG.curves.some(c => c.key === SIG.sel)) { SIG.sel = null; SIG.probe = null; } }
+function sigHidden(key) { return SIG.hidden.has(key); }
+/* 多变量图图例：分类 chip（可整类显隐）+ 变量 chip（逐变量显隐），返回图例区底部 y 坐标 */
+function drawSigLegend(W, groups) {
+  SIG.groups = groups.map(g => ({ grp: g.grp, keys: g.items.map(it => it.key) }));
+  const pad = 10;
+  ctxS.font = '9.5px sans-serif'; ctxS.textAlign = 'left'; ctxS.textBaseline = 'middle';
+  // 第一行：分类 chip（输入/输出/模拟），按成员显隐状态呈现三态
+  let catX = pad;
+  for (const g of groups) {
+    const keys = g.items.map(it => it.key);
+    const allVis = keys.every(k => !SIG.hidden.has(k));
+    const allHid = keys.every(k => SIG.hidden.has(k));
+    const w = 16 + ctxS.measureText(g.name).width;
+    const id = 'cat:' + g.grp;
+    ctxS.fillStyle = SIG.chipHover === id ? '#e4e4e7' : '#f4f4f5';
+    ctxS.beginPath(); ctxS.roundRect(catX, 4, w, 14, 3); ctxS.fill();
+    if (!allVis && !allHid) {
+      // 混合态：色块半透明提示部分隐藏，绘完恢复 alpha 避免影响后续曲线绘制
+      ctxS.globalAlpha = 0.45;
+      ctxS.fillStyle = g.color;
+      ctxS.fillRect(catX + 4, 8, 6, 6);
+      ctxS.globalAlpha = 1;
+    } else {
+      ctxS.fillStyle = allHid ? '#d4d4d8' : g.color;
+      ctxS.fillRect(catX + 4, 8, 6, 6);
+    }
+    ctxS.fillStyle = allVis ? '#333' : '#a1a1aa';
+    ctxS.fillText(g.name, catX + 12, 11);
+    SIG.chips.push({ kind: 'cat', grp: g.grp, key: null, id, x: catX, y: 4, w, h: 14 });
+    catX += w + 4;
+  }
+  // 第二行起：变量 chip，按分类顺序排列，超宽换行；全隐分类收起其变量 chip
+  let vx = 10, vy = 22, drewVar = false;
+  for (const g of groups) {
+    const keys = g.items.map(it => it.key);
+    if (keys.every(k => SIG.hidden.has(k))) continue;
+    for (const it of g.items) {
+      const w = 14 + ctxS.measureText(it.key).width;
+      if (vx + w > W - pad && vx > pad) { vx = 10; vy += 14; }
+      const hid = SIG.hidden.has(it.key);
+      const id = 'var:' + it.key;
+      if (SIG.chipHover === id) {
+        ctxS.fillStyle = '#f4f4f5';
+        ctxS.beginPath(); ctxS.roundRect(vx, vy, w, 14, 3); ctxS.fill();
+      }
+      ctxS.fillStyle = hid ? '#d4d4d8' : it.color;
+      ctxS.fillRect(vx + 3, vy + 4, 6, 6);
+      ctxS.fillStyle = hid ? '#a1a1aa' : '#333';
+      ctxS.fillText(it.key, vx + 11, vy + 7);
+      SIG.chips.push({ kind: 'var', grp: g.grp, key: it.key, id, x: vx, y: vy, w, h: 14 });
+      vx += w + 2;
+      drewVar = true;
+    }
+  }
+  return drewVar ? vy + 14 : 4 + 14;
+}
+function sigChipAt(p) {
+  for (const c of SIG.chips) {
+    if (p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h) return c;
+  }
+  return null;
+}
+function sigApplyChip(chip) {
+  if (chip.kind === 'cat') {
+    const g = SIG.groups.find(g => g.grp === chip.grp);
+    const keys = g ? g.keys : [];
+    if (keys.length && keys.every(k => !SIG.hidden.has(k))) keys.forEach(k => SIG.hidden.add(k));
+    else keys.forEach(k => SIG.hidden.delete(k));
+  } else if (SIG.hidden.has(chip.key)) {
+    SIG.hidden.delete(chip.key);
+  } else {
+    SIG.hidden.add(chip.key);
+  }
+  drawSignal();
+}
 function sigAdd(key, pts, meta) { if (pts.length >= 2) SIG.curves.push({ key, pts, meta: meta || {} }); }
 function sigHit(p) {
   let best = null, bd = 8;
@@ -1686,16 +1834,21 @@ function drawMultiSignal() {
   const preds = data.xs.map(r => net.forward(r));
   const m = Math.floor(N / 2);
   const nIn = data.inDim || 1, nOut = data.outDim || 1;
-  const pad = 10, top = 16, bot = 8;   // top 预留图例空间
+  const pad = 10, bot = 8;
   const xOf = i => pad + i / Math.max(1, N - 1) * (W - 2 * pad);
+  // 色族：输入=蓝 / 标签=绿 / 预测=琥珀，各 3 色，族内按变量序号 j%3 取色
+  const FAM = { in: ['#3b82f6', '#60a5fa', '#93c5fd'], label: ['#22c55e', '#4ade80', '#86efac'], pred: ['#f59e0b', '#fbbf24', '#fde68a'] };
+  const LW = { in: 1.2, label: 1.8, pred: 2.2 };
   // 变量列：输入 x1..xN、标签 y1..yM、预测 p1..pM；j 为族内变量序号（用于 j%3 取色）
   const cols = [];
-  for (let j = 0; j < nIn; j++) cols.push({ key: 'x' + (j + 1), kind: 'in', j, vals: data.xs.map(r => r[j]) });
+  for (let j = 0; j < nIn; j++) cols.push({ key: 'x' + (j + 1), kind: 'in', j, vals: data.xs.map(r => r[j]), color: FAM.in[j % 3] });
   for (let j = 0; j < nOut; j++) {
-    cols.push({ key: 'y' + (j + 1), kind: 'label', j, vals: data.ys.map(r => r[j]) });
-    cols.push({ key: 'p' + (j + 1), kind: 'pred', j, vals: preds.map(r => r[j]) });
+    cols.push({ key: 'y' + (j + 1), kind: 'label', j, vals: data.ys.map(r => r[j]), color: FAM.label[j % 3] });
+    cols.push({ key: 'p' + (j + 1), kind: 'pred', j, vals: preds.map(r => r[j]), color: FAM.pred[j % 3] });
   }
   // 每变量独立 min-max；预测变量取值范围 = 标签列 ∪ 预测列，防止预测越界出画
+  // 先写颜色注册表（含隐藏变量），sigStroke 的选中/悬停样式才能生效
+  for (const c of cols) SIG_COLORS[c.key] = c.color;
   const ranges = cols.map(c => c.vals);
   for (let j = 0; j < nOut; j++) {
     const li = nIn + j * 2, pi = li + 1;
@@ -1709,13 +1862,21 @@ function drawMultiSignal() {
     cols[k].mn = mm.mn - mg;
     cols[k].span = Math.max(1e-6, (mm.mx + mg) - cols[k].mn);
   }
+  // 图例分组：输入/输出/模拟，各含对应变量 key 与颜色
+  const groups = [
+    { grp: 'in', name: '输入', color: FAM.in[0], kind: 'in' },
+    { grp: 'label', name: '输出', color: FAM.label[0], kind: 'label' },
+    { grp: 'pred', name: '模拟', color: FAM.pred[0], kind: 'pred' }
+  ].map(g => ({
+    grp: g.grp, name: g.name, color: g.color,
+    items: cols.filter(c => c.kind === g.kind).map(c => ({ key: c.key, color: c.color }))
+  }));
+  const legendBottom = drawSigLegend(W, groups);
+  const top = legendBottom + 3;
   const yOf = (c, v) => top + (1 - (v - c.mn) / c.span) * (H - top - bot);
-  // 色族：输入=蓝 / 标签=绿 / 预测=琥珀，各 3 色，族内按变量序号 j%3 取色
-  const FAM = { in: ['#3b82f6', '#60a5fa', '#93c5fd'], label: ['#22c55e', '#4ade80', '#86efac'], pred: ['#f59e0b', '#fbbf24', '#fde68a'] };
-  const LW = { in: 1.2, label: 1.8, pred: 2.2 };
   for (const c of cols) {
-    const color = FAM[c.kind][c.j % 3];
-    SIG_COLORS[c.key] = color;   // 先写注册表，sigStroke 的选中/悬停样式才能生效
+    if (sigHidden(c.key)) continue;
+    const color = c.color;
     const pts = c.vals.map((v, i) => ({ x: xOf(i), y: yOf(c, v), i, vx: i, vy: v }));
     if (pts.length < 2) continue;   // 单样本等情形：sigAdd 不注册，避免命中检测误判
     ctxS.beginPath();
@@ -1724,18 +1885,6 @@ function drawMultiSignal() {
     sigStroke(c.key, LW[c.kind]);
     ctxS.fillStyle = color;   // 小圆点 r=2
     for (const p of pts) { ctxS.beginPath(); ctxS.arc(p.x, p.y, 2, 0, 7); ctxS.fill(); }
-  }
-  // 图内顶部紧凑横排图例：6×6 色块 + key 名，超出 W-10 即停
-  ctxS.font = '9.5px sans-serif'; ctxS.textAlign = 'left'; ctxS.textBaseline = 'middle';
-  let lx = pad;
-  for (const c of cols) {
-    const w = 10 + ctxS.measureText(c.key).width;
-    if (lx + w > W - 10) break;
-    ctxS.fillStyle = SIG_COLORS[c.key] || '#666';
-    ctxS.fillRect(lx, 4, 6, 6);
-    ctxS.fillStyle = '#333';
-    ctxS.fillText(c.key, lx + 8, 7.5);
-    lx += w + 4;
   }
   // 信息栏：仅无探针时写中间样本各变量原始值；尾部沿用 1→1 版的提示与已选后缀
   if (!SIG.probe) {
@@ -1802,7 +1951,7 @@ function drawSeqSignal() {
   _drawAll();
 }
 
-/* 多通道序列信号图：多维序列任务下按输入/输出通道各画一条曲线（raw1../pred1..），每通道独立归一化 */
+/* 多通道序列信号图：多维序列任务下输入通道 x1..xN（蓝系）、标签 y1..yM（绿系散点）、预测 p1..pM（琥珀系），接入图例显隐，每通道独立归一化 */
 function drawSeqMulti(sm) {
   const W = cvSig._w, H = cvSig._h;
   const T = sm.x.length;
@@ -1816,10 +1965,6 @@ function drawSeqMulti(sm) {
   const start = sm.start || 0;
   // multiseq 逐点对齐（同一 t），窗口高亮公式与单通道版一致
   const tgtIdx = i => start + i;
-  // 高亮当前窗口
-  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
-  ctxS.fillStyle = 'rgba(99,102,241,.08)';
-  ctxS.fillRect(Math.min(winLo, winHi), 4, Math.max(2, Math.abs(winHi - winLo)), H - 8);
   // 每通道独立 min-max + 10% 边距 + 1e-6/||0.5 双重保护（同 drawMultiSignal）
   const mkScale = vals => {
     const mm = minMax(vals);
@@ -1827,33 +1972,62 @@ function drawSeqMulti(sm) {
     const mn = mm.mn - mg;
     return { mn, span: Math.max(1e-6, (mm.mx + mg) - mn) };
   };
-  const yOf = (c, v) => H - 8 - (v - c.mn) / c.span * (H - 16);
-  // 输入通道：绿系细线（1px）画整条序列列；未选中时淡绿（同单通道 raw 的处理）
-  const RAW_COLORS = ['#22c55e', '#4ade80', '#86efac'];
+  // 色族：输入=蓝 / 标签=绿 / 预测=琥珀，各 3 色，族内按通道序号 %3 取色（与多变量图一致）
+  const IN_COLORS = ['#3b82f6', '#60a5fa', '#93c5fd'];
+  const LABEL_COLORS = ['#22c55e', '#4ade80', '#86efac'];
+  const PRED_COLORS = ['#f59e0b', '#fbbf24', '#fde68a'];
+  // 预写颜色注册表（含隐藏通道），保证显隐切换后选中/悬停样式一致
+  for (let k = 0; k < nIn; k++) SIG_COLORS['x' + (k + 1)] = IN_COLORS[k % 3];
+  for (let m = 0; m < nOut; m++) SIG_COLORS['p' + (m + 1)] = PRED_COLORS[m % 3];
+  // 图例分组：输入/输出/模拟；标签 y* 仅用于图例与显隐，不注册曲线
+  const legendGroups = [
+    { grp: 'in', name: '输入', color: IN_COLORS[0], kind: 'x' },
+    { grp: 'label', name: '输出', color: LABEL_COLORS[0], kind: 'y' },
+    { grp: 'pred', name: '模拟', color: PRED_COLORS[0], kind: 'p' }
+  ].map(g => {
+    const cnt = g.kind === 'x' ? nIn : nOut;
+    const pal = g.kind === 'x' ? IN_COLORS : g.kind === 'y' ? LABEL_COLORS : PRED_COLORS;
+    return {
+      grp: g.grp, name: g.name, color: g.color,
+      items: Array.from({ length: cnt }, (_, j) => ({ key: g.kind + (j + 1), color: pal[j % 3] }))
+    };
+  });
+  const legendBottom = drawSigLegend(W, legendGroups);
+  const top = legendBottom + 3;
+  const yOf = (c, v) => H - 8 - (v - c.mn) / c.span * (H - top - 8);
+  // 高亮当前窗口（绘图区在图例下方）
+  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
+  ctxS.fillStyle = 'rgba(99,102,241,.08)';
+  ctxS.fillRect(Math.min(winLo, winHi), top, Math.max(2, Math.abs(winHi - winLo)), H - top - 8);
+  // 输入通道：蓝系细线（1px）画整条序列列；未选中时淡蓝
   if (series.length > 1) {
     for (let k = 0; k < nIn; k++) {
-      const key = 'raw' + (k + 1);
-      SIG_COLORS[key] = RAW_COLORS[k % 3];
+      const key = 'x' + (k + 1);
+      if (sigHidden(key)) continue;
       const sc = mkScale(series.map(r => r[k]));
       const pts = series.map((r, i) => ({ x: sxIdx(i), y: yOf(sc, r[k]), i, vx: i, vy: r[k] }));
       ctxS.beginPath(); pts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
-      sigAdd(key, pts, { kind: 'raw' });
+      sigAdd(key, pts, { kind: 'in' });
       if (SIG.sel === key || SIG.hover === key) sigStroke(key, 1);
-      else { ctxS.strokeStyle = 'rgba(34,197,94,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
+      else { ctxS.strokeStyle = 'rgba(59,130,246,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
     }
   }
   // 输出通道：预测琥珀线（2px）+ 标签绿散点（不 sigAdd）；范围 = 标签列 ∪ 预测列，防止预测越界出画
-  const PRED_COLORS = ['#f59e0b', '#fbbf24', '#fde68a'];
+  // 范围始终按 标签∪预测 计算，不随显隐变化
   for (let m = 0; m < nOut; m++) {
-    const key = 'pred' + (m + 1);
-    SIG_COLORS[key] = PRED_COLORS[m % 3];
+    const yKey = 'y' + (m + 1);
+    const pKey = 'p' + (m + 1);
     const sc = mkScale(sm.y.map(r => r[m]).concat(pred.map(r => r[m])));
-    const ppts = pred.map((r, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: yOf(sc, r[m]), i: idx, vx: idx, vy: r[m] }; });
-    ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
-    sigAdd(key, ppts, { kind: 'pred' });
-    sigStroke(key, 2);
-    ctxS.fillStyle = 'rgba(34,197,94,.9)';
-    sm.y.forEach((r, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), yOf(sc, r[m]), 2, 0, 7); ctxS.fill(); });
+    if (!sigHidden(pKey)) {
+      const ppts = pred.map((r, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: yOf(sc, r[m]), i: idx, vx: idx, vy: r[m] }; });
+      ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
+      sigAdd(pKey, ppts, { kind: 'pred' });
+      sigStroke(pKey, 2);
+    }
+    if (!sigHidden(yKey)) {
+      ctxS.fillStyle = 'rgba(34,197,94,.9)';
+      sm.y.forEach((r, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), yOf(sc, r[m]), 2, 0, 7); ctxS.fill(); });
+    }
   }
   // 信息栏：仅无探针时写；逐输出通道显示 预测/目标；尾部沿用单通道版的提示与已选后缀
   const last = T - 1;
@@ -1918,21 +2092,39 @@ cvSig.addEventListener('mousemove', ev => {
     }
     return;
   }
+  const ch = sigChipAt(p);
+  if (ch) {
+    cvSig.style.cursor = 'pointer';
+    const changed = SIG.chipHover !== ch.id || !!SIG.hover;
+    SIG.chipHover = ch.id; SIG.hover = null;
+    if (changed) drawSignal();
+    return;
+  }
+  if (SIG.chipHover) { SIG.chipHover = null; drawSignal(); }
   const h = sigHit(p);
   const k = h ? h.key : null;
   cvSig.style.cursor = k ? 'pointer' : 'default';
   if (k !== SIG.hover) { SIG.hover = k; drawSignal(); }
 });
-cvSig.addEventListener('mouseleave', () => { if (SIG.hover) { SIG.hover = null; drawSignal(); } sigDrag = false; });
+cvSig.addEventListener('mouseleave', () => {
+  if (SIG.hover || SIG.chipHover) { SIG.hover = null; SIG.chipHover = null; drawSignal(); }
+  sigDrag = false;
+});
 cvSig.addEventListener('mousedown', ev => {
-  const p = sigPos(ev), h = sigHit(p);
+  const p = sigPos(ev);
+  const ch = sigChipAt(p);
+  if (ch) { sigDrag = false; sigApplyChip(ch); return; }
+  const h = sigHit(p);
   SIG.sel = h ? h.key : null;
   sigDrag = !!SIG.sel;
   SIG.probe = SIG.sel ? sigProbeAt(h, p.x) : null;
   drawSignal();
 });
 window.addEventListener('mouseup', () => { sigDrag = false; });
-cvSig.addEventListener('dblclick', ev => { SIG.sel = null; SIG.probe = null; drawSignal(); ev.preventDefault(); });
+cvSig.addEventListener('dblclick', ev => {
+  if (sigChipAt(sigPos(ev))) { ev.preventDefault(); return; }
+  SIG.sel = null; SIG.probe = null; drawSignal(); ev.preventDefault();
+});
 document.addEventListener('keydown', ev => {
   if (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT' || ev.target.tagName === 'TEXTAREA') return;
   if (ev.key === 'Escape' && (SIG.sel || SIG.probe)) { SIG.sel = null; SIG.probe = null; drawSignal(); }
@@ -1979,9 +2171,13 @@ function setNetType(t) {
     else { seqHidden = hin.value; hin.value = mlpHidden; }
   }
   const task = document.getElementById('data-task');
-  if (s) {
-    if (task.value !== 'next' && task.value !== 'sine') { task.dataset.prev = task.value; task.value = 'sine'; }
-  } else if (task.value === 'next' || task.value === 'sine') { task.value = task.dataset.prev || 'regression'; }
+  if (s !== wasSeq) {
+    if (s) {
+      if (!SEQ_TASKS.includes(task.value)) { task.dataset.prev = task.value; task.value = 'sine'; }
+    } else if (SEQ_TASKS.includes(task.value)) {
+      task.value = task.dataset.prev || 'regression';
+    }
+  }
   syncDataControls();
   lossHistory = [];
   if (s && wasSeq) {
