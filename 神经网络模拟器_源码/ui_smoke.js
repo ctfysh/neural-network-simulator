@@ -414,6 +414,7 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   const info = getEl('pred-info').innerHTML;
   assert(info.includes('x1') && info.includes('y1') && info.includes('p1'), 'multi pred-info lists raw values per variable');
   // 多维 CSV 导入（3 输入 → 1 输出）→ 新视图 + 网络重建
+  getEl('data-outdim').value = '1';
   api.parseCSV('a,b,c,y\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7');
   assert(api.data.inDim === 3 && api.data.outDim === 1 && api.net.inputs().length === 3, 'csv 3→1 rebuilds');
   api.drawSignal();
@@ -540,6 +541,57 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'next hides dim rows');
   taskEl.value = 'sine'; api.genData();
   assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'sine hides dim rows again');
+
+  // —— CSV 输出列数可配置、校验、维度回填 ——
+  api.setNetType('mlp');
+  taskEl.value = 'multi'; api.genData();
+  getEl('data-outdim').value = '2';
+  api.parseCSV('a,b,c,d,y1,y2\n1,2,3,4,5,6\n2,3,4,5,6,7\n3,4,5,6,7,8\n4,5,6,7,8,9');
+  assert(api.data.inDim === 4 && api.data.outDim === 2 && api.data.xs.every(r => r.length === 4) && api.data.ys.every(r => r.length === 2), 'csv 6-col in multi parses 4→2');
+  assert(api.net.inputs().length === 4 && api.net.outputs().length === 2, 'csv 4→2 rebuilds network');
+  assert(taskEl.value === 'regression', 'MLP csv switches task to regression');
+  assert(getEl('data-indim').value === '4' && getEl('data-outdim').value === '2', 'csv backfills dim boxes 4→2');
+  api.drawSignal();
+  const ck42 = api.SIG.curves.map(c => c.key);
+  assert(ck42.includes('x4') && ck42.includes('y2') && ck42.includes('p2'), 'csv 4→2 draws x4/y2/p2');
+  // 切回多维回归，恢复导入的维度
+  taskEl.value = 'multi'; api.genData();
+  assert(getEl('data-indim').value === '4' && getEl('data-outdim').value === '2' && api.data.inDim === 4 && api.data.outDim === 2, 'multi restores csv-imported dims 4→2');
+  // 非法列数 / 超上限：拒绝且数据不变
+  getEl('data-outdim').value = '2';
+  const keepN = api.data.xs.length;
+  api.parseCSV('a,b\n1,2\n2,3\n3,4');
+  assert(api.data.inDim === 4 && api.data.outDim === 2 && api.data.xs.length === keepN, 'csv width<=M rejected, data unchanged');
+  const cols12 = Array.from({ length: 12 }, (_, i) => 'c' + i).join(',');
+  const row12 = Array.from({ length: 12 }, (_, i) => i + 1).join(',');
+  api.parseCSV(cols12 + '\n' + row12 + '\n' + row12);
+  assert(api.data.inDim === 4 && api.data.outDim === 2 && api.data.xs.length === keepN, 'csv inDim>8 rejected, data unchanged');
+  // 序列模式：5 列 CSV 在 multiseq 下切成 3→2，并回填维度
+  api.setNetType('lstm');
+  taskEl.value = 'multiseq'; api.genData();
+  getEl('data-outdim').value = '2';
+  const rows5 = Array.from({ length: 10 }, (_, i) => [i + 1, i + 2, i + 3, i + 4, i + 5].join(',')).join('\n');
+  api.parseCSV('a,b,c,y1,y2\n' + rows5);
+  assert(api.data.inDim === 3 && api.data.outDim === 2 && api.seq.samples.length >= 1, 'seq csv 5-col in multiseq parses 3→2');
+  assert(api.seq.samples[0].x.every(r => r.length === 3) && api.seq.samples[0].y.every(r => r.length === 2), 'seq csv 3→2 sample row widths');
+  assert(getEl('data-indim').value === '3' && getEl('data-outdim').value === '2', 'seq csv backfills dim boxes 3→2');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'seq csv 3→2 oneEpoch finite');
+  api.genData();
+  assert(api.data.inDim === 3 && api.data.outDim === 2 && getEl('data-indim').value === '3' && getEl('data-outdim').value === '2', 'multiseq regenerates csv-imported dims 3→2');
+  // sine 任务下 3 列 CSV 按逐点对齐走多通道（数据层，键名断言在 Task 4）
+  taskEl.value = 'sine'; api.genData();
+  const rows3 = Array.from({ length: 10 }, (_, i) => [i + 1, i + 2, i + 3].join(',')).join('\n');
+  api.parseCSV('a,b,y\n' + rows3);
+  assert(api.data.inDim === 2 && api.data.outDim === 1 && api.seq.task === 'sine', 'sine multi-col csv parses 2→1');
+  assert(api.seq.samples[0].x.every(r => r.length === 2) && api.seq.samples[0].y.every(r => r.length === 1), 'sine multi-col csv sample row widths');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'sine multi-col csv oneEpoch finite');
+  // next 任务拒绝多列 CSV，2 列仍可用
+  taskEl.value = 'next'; api.genData();
+  const nextN = api.data.xs.length;
+  api.parseCSV('a,b,y\n' + rows3);
+  assert(api.data.inDim === 1 && api.data.outDim === 1 && api.data.xs.length === nextN, 'next rejects 3-col csv, data unchanged');
+  api.parseCSV('x,y\n1,2\n2,3\n3,4');
+  assert(api.data.inDim === 1 && api.data.outDim === 1 && api.data.xs.length === 3, 'next accepts 2-col csv');
 
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);

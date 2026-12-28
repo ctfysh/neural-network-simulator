@@ -634,12 +634,27 @@ function parseCSV(text) {
   if (width < 2) { toast('CSV 每行至少需要 2 列（特征 + 目标）'); return; }
   if (!rows.every(numericRow)) { toast('CSV 含非数字内容，导入失败'); return; }
   if (!rows.every(r => r.length === width)) { toast('CSV 各行列数不一致，导入失败'); return; }
-  if (isSeq() && width !== 2) { toast('序列模式仅支持 2 列 CSV（x,y）'); return; }
+  // 输出列数可配置：多维任务读取输出个数并夹紧写回，其余任务固定 1 列输出
+  const curTask = document.getElementById('data-task').value;
+  const dimTask = DIM_TASKS.includes(curTask);
+  const oEl = document.getElementById('data-outdim');
+  let M = 1;
+  if (dimTask) { M = dimClamp(oEl.value, 1); oEl.value = String(M); }
+  if (width <= M) { toast(`CSV 列数(${width})必须大于输出个数(${M})，导入失败`); return; }
+  const inDim = width - M;
+  if (inDim > 8) { toast('CSV 输入列数超过上限 8，导入失败'); return; }
+  if (isSeq() && curTask === 'next' && width !== 2) { toast('序列预测 (下一步) 仅支持 2 列 CSV；多通道请改选「多维序列」'); return; }
   const nums = rows.map(r => r.map(Number));
-  const outDim = 1, inDim = width - outDim;
+  const outDim = M;
   data.xs = nums.map(r => r.slice(0, inDim));
   data.ys = nums.map(r => r.slice(inDim));
   data.inDim = inDim; data.outDim = outDim;
+  // 维度任务导入成功后回填维度存档与输入框，确保切回该任务时沿用导入维度
+  if (dimTask) {
+    DIM_STORE[curTask] = [inDim, outDim];
+    document.getElementById('data-indim').value = String(inDim);
+    oEl.value = String(outDim);
+  }
   if (isSeq()) {
     data.task = document.getElementById('data-task').value;
     data.nSeq = 0;                      // 导入数据视为单条连续序列，逐点滑窗
