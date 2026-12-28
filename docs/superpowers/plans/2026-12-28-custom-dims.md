@@ -294,8 +294,8 @@ Expected: 新增 CSV 断言失败（`csv 6-col in multi parses 4→2`、`csv bac
   - `if (inDim > 8) { toast('CSV 输入列数超过上限 8，导入失败'); return; }`
   - `if (isSeq() && curTask === 'next' && width !== 2) { toast('序列预测 (下一步) 仅支持 2 列 CSV；多通道请改选「多维序列」'); return; }`
   - 删除原 `if (isSeq() && width !== 2) ...`。
-- 切分改为 `data.xs = nums.map(r => r.slice(0, inDim)); data.ys = nums.map(r => r.slice(inDim)); data.inDim = inDim; data.outDim = M;`。
-- 切分后、分支前执行回填：`if (dimTask) { DIM_STORE[curTask] = [inDim, outDim]; document.getElementById('data-indim').value = String(inDim); oEl.value = String(outDim); }`（`outDim = M`）。注意必须在 MLP 路径 `document.getElementById('data-task').value = 'regression'` 与 `syncDataControls()` 之前执行，确保离开存档读到的是导入维度而非旧框值。
+- 切分改为（替换原 `const outDim = 1, inDim = width - outDim;`）：`const outDim = M, inDim = width - M;`、`data.xs = nums.map(r => r.slice(0, inDim)); data.ys = nums.map(r => r.slice(inDim)); data.inDim = inDim; data.outDim = outDim;`。
+- 切分后、分支前执行回填：`if (dimTask) { DIM_STORE[curTask] = [inDim, outDim]; document.getElementById('data-indim').value = String(inDim); oEl.value = String(outDim); }`。注意必须在 MLP 路径 `document.getElementById('data-task').value = 'regression'` 与 `syncDataControls()` 之前执行，确保离开存档读到的是导入维度而非旧框值。
 - 其余 MLP/序列后续流程、toast 文案保持不变。
 
 - [ ] **Step 4: 运行 harness 确认 GREEN**
@@ -331,7 +331,7 @@ git commit -m "feat: CSV 导入输出列数可配置并校验、回填维度"
   - `drawSigLegend(W, groups) -> legendBottom:number`：
     - `groups = [{ grp, name, color, items: [{ key, color }] }]`；每帧重写 `SIG.groups = groups.map(g => ({ grp: g.grp, keys: g.items.map(it => it.key) }))` 并 push `SIG.chips`。
     - 布局常量（保证测试点击中心可命中、chip 都在画布内）：`pad = 10`；分类行 `y=4, h=14`，每个分类 chip 宽 `w = 16 + measureText(name).width`，间隔 4，内容为圆角底（悬停 `#e4e4e7`，否则 `#f4f4f5`）、左侧 6×6 色块、文字基线居中；chip 记录 `{ kind:'cat', grp, key:null, id:'cat:'+grp, x, y:4, w, h:14 }`。
-    - 分类三态由成员 key 派生：全部可见 → 色块 `g.color`、文字 `#333`；全隐 → 色块 `#d4d4d8`、文字 `#a1a1aa`；部分隐藏 → 色块 `g.color` 以 `globalAlpha=0.45` 绘制、文字 `#a1a1aa`。
+    - 分类三态由成员 key 派生：全部可见 → 色块 `g.color`、文字 `#333`；全隐 → 色块 `#d4d4d8`、文字 `#a1a1aa`；部分隐藏 → 色块 `g.color` 以 `globalAlpha=0.45` 绘制、文字 `#a1a1aa`（绘完恢复 `ctxS.globalAlpha = 1`，避免泄漏到曲线绘制）。
     - 变量 chip 从 `vx=10, vy=22` 起，行高 `14`，chip 间 `2`，每项 `w = 14 + measureText(key).width, h = 14`；若 `vx + w > W - pad && vx > pad` 则换行（`vx=10; vy+=14`）。某分类全隐时跳过其所有变量 chip（收起）；混合态仍画（隐藏项色块 `#d4d4d8`、文字 `#a1a1aa`；可见项色块 `it.color`、文字 `#333`；悬停 id 时画 `#f4f4f5` 圆角底）。变量 chip 记录 `{ kind:'var', grp, key:it.key, id:'var:'+it.key, x:vx, y:vy, w, h:14 }`；内容色块 6×6 在 `x+3,y+4`、文字居中在 `x+11, y+7`。
     - 返回值：画过变量 chip 时为 `vy + 14`，否则 `4 + 14`。
   - `sigChipAt(p) -> chip|null`：命中 `SIG.chips` 矩形（含边界）。
@@ -421,7 +421,17 @@ Expected: Task 3 断言失败（`SIG.chips` 尚未存在/为空、无隐藏过�
   - 绘制循环中 `if (sigHidden(c.key)) continue;`（跳过曲线、`sigAdd`、小圆点；仍保留其余可见曲线绘制）；删除旧静态图例循环（原 ~L924-935）。
   - 其余 pred-info / `net.forward(data.xs[m])` / `sigPrune` / `drawSigProbe` / `_drawAll` 保持。
 - `cvSig` 事件：
-  - `mousemove`：保留 `sigDrag && SIG.sel` 分支不变；其后先 `const ch = sigChipAt(p);` 命中则设 `cvSig.style.cursor='pointer'`；若 `SIG.chipHover !== ch.id` 更新并重画；若 `SIG.hover` 非空则置空并重画（同一帧只画一次），然后 `return`；未命中时若 `SIG.chipHover` 非空清空并重画，再走现有曲线悬停逻辑。
+  - `mousemove`：保留 `sigDrag && SIG.sel` 分支不变；其后先 `const ch = sigChipAt(p);` 命中则：
+    ```js
+    if (ch) {
+      cvSig.style.cursor = 'pointer';
+      const changed = SIG.chipHover !== ch.id || !!SIG.hover;
+      SIG.chipHover = ch.id; SIG.hover = null;
+      if (changed) drawSignal();
+      return;
+    }
+    ```
+    未命中时若 `SIG.chipHover` 非空则置 `null` 并 `drawSignal()`，再走现有曲线悬停逻辑（该逻辑会按命中设置 `cursor`）。
   - `mouseleave`：清 `SIG.hover` 与 `SIG.chipHover`；若有任一变化则 `drawSignal()`；`sigDrag=false`。
   - `mousedown`：先 `const ch = sigChipAt(p); if (ch) { sigDrag = false; sigApplyChip(ch); return; }`；未命中走现有选中/探针/拖动逻辑。
   - `dblclick`：先 `if (sigChipAt(sigPos(ev))) { ev.preventDefault(); return; }`；未命中保持现有清除 sel/probe 逻辑。
