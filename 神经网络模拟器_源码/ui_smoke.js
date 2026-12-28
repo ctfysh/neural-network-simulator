@@ -593,6 +593,68 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   api.parseCSV('x,y\n1,2\n2,3\n3,4');
   assert(api.data.inDim === 1 && api.data.outDim === 1 && api.data.xs.length === 3, 'next accepts 2-col csv');
 
+  // —— 图例开关：MLP 多变量图 chip 结构、逐变量/分类切换、混合态与选中剪枝、跨重绘、1→1 无 chip ——
+  api.SIG.hidden.clear();
+  api.setNetType('mlp');
+  taskEl.value = 'multi'; api.genData();
+  getEl('data-indim').value = '3'; getEl('data-outdim').value = '2'; api.genData();
+  api.SIG.sel = null; api.SIG.probe = null; api.SIG.hover = null; api.SIG.chipHover = null;
+  api.drawSignal();
+  const cats3 = api.SIG.chips.filter(c => c.kind === 'cat');
+  const vars3 = api.SIG.chips.filter(c => c.kind === 'var');
+  assert(cats3.length === 3 && ['in','label','pred'].every(g => cats3.some(c => c.grp === g)), 'legend has 3 category chips');
+  assert(vars3.length === 7 && ['x1','x2','x3','y1','y2','p1','p2'].every(k => vars3.some(c => c.key === k)), 'legend has 7 variable chips');
+  assert(api.SIG.chips.every(c => c.x >= 0 && c.y >= 0 && c.x + c.w <= 260 && c.y + c.h <= 220), 'legend chips inside canvas');
+  assert(api.SIG.groups.length === 3 && api.SIG.groups.every(g => g.keys.length === (g.grp === 'in' ? 3 : 2)), 'legend groups map keys per category');
+  const clickChip = id => {
+    const c = api.SIG.chips.find(c => c.id === id);
+    getEl('cv-signal').fire('mousedown', { clientX: c.x + c.w / 2, clientY: c.y + c.h / 2 });
+  };
+  // 逐变量开关（真实点击路径）
+  clickChip('var:x1');
+  let keysNow = api.SIG.curves.map(c => c.key);
+  assert(api.SIG.hidden.has('x1') && !keysNow.includes('x1') && keysNow.includes('x2') && keysNow.includes('x3') && keysNow.includes('y1') && keysNow.includes('p1'), 'var x1 chip toggles x1 off');
+  assert(api.SIG.sel === null, 'chip click does not leave selection');
+  clickChip('var:x1');
+  keysNow = api.SIG.curves.map(c => c.key);
+  assert(!api.SIG.hidden.has('x1') && keysNow.includes('x1'), 'var x1 chip toggles x1 back on');
+  // 分类开关与变量 chip 收起
+  clickChip('cat:in');
+  keysNow = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','x3'].every(k => !keysNow.includes(k)) && keysNow.includes('y1') && keysNow.includes('p1'), 'cat in chip hides all x curves');
+  assert(!api.SIG.chips.some(c => c.kind === 'var' && c.grp === 'in'), 'hidden category collapses its var chips');
+  clickChip('cat:in');
+  keysNow = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','x3'].every(k => keysNow.includes(k)) && api.SIG.chips.some(c => c.id === 'var:x1'), 'cat in chip restores x curves and var chips');
+  // 混合态：点分类恢复整类；全可见点分类隐藏并剪枝 sel/probe
+  clickChip('var:x1');
+  assert(api.SIG.hidden.has('x1'), 'mixed setup hides x1');
+  clickChip('cat:in');
+  assert(!api.SIG.hidden.has('x1') && !api.SIG.hidden.has('x2') && !api.SIG.hidden.has('x3'), 'cat click in mixed state restores whole category');
+  api.SIG.sel = 'x2'; api.SIG.probe = { key: 'x2', x: 10, y: 10, vx: 0, vy: 0, idx: 0 };
+  clickChip('cat:in');
+  assert(['x1','x2','x3'].every(k => api.SIG.hidden.has(k)), 'cat click hides all x');
+  assert(api.SIG.sel === null && api.SIG.probe === null, 'hiding selected category prunes sel/probe');
+  clickChip('cat:in');
+  assert(!api.SIG.hidden.has('x1') && !api.SIG.hidden.has('x2') && !api.SIG.hidden.has('x3'), 'restore in category after prune test');
+  // 显隐跨重绘保持
+  clickChip('var:p1');
+  api.genData(); api.drawSignal();
+  keysNow = api.SIG.curves.map(c => c.key);
+  assert(api.SIG.hidden.has('p1') && !keysNow.includes('p1') && keysNow.includes('p2'), 'hidden p1 persists across genData redraw');
+  api.SIG.hidden.clear(); api.drawSignal();
+  clickChip('cat:pred');
+  api.genData(); api.drawSignal();
+  keysNow = api.SIG.curves.map(c => c.key);
+  assert(!keysNow.some(k => k === 'p1' || k === 'p2'), 'hidden pred category persists across redraw');
+  api.SIG.hidden.clear(); api.drawSignal();
+  // 1→1 视图无 chip
+  taskEl.value = 'regression'; api.genData(); api.drawSignal();
+  assert(api.SIG.chips.length === 0, 'regression 1→1 has no legend chips');
+  api.setNetType('lstm');
+  taskEl.value = 'sine'; api.genData(); api.drawSignal();
+  assert(api.SIG.chips.length === 0, 'single-channel sine has no legend chips');
+
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
 })().catch(e => { console.error('HARNESS ERROR', e); process.exit(1); });
