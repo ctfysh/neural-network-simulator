@@ -1139,7 +1139,7 @@ function drawSeqSignal() {
   _drawAll();
 }
 
-/* 多通道序列信号图：多维序列任务下按输入/输出通道各画一条曲线（raw1../pred1..），每通道独立归一化 */
+/* 多通道序列信号图：多维序列任务下输入通道 x1..xN（蓝系）、标签 y1..yM（绿系散点）、预测 p1..pM（琥珀系），接入图例显隐，每通道独立归一化 */
 function drawSeqMulti(sm) {
   const W = cvSig._w, H = cvSig._h;
   const T = sm.x.length;
@@ -1153,10 +1153,6 @@ function drawSeqMulti(sm) {
   const start = sm.start || 0;
   // multiseq 逐点对齐（同一 t），窗口高亮公式与单通道版一致
   const tgtIdx = i => start + i;
-  // 高亮当前窗口
-  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
-  ctxS.fillStyle = 'rgba(99,102,241,.08)';
-  ctxS.fillRect(Math.min(winLo, winHi), 4, Math.max(2, Math.abs(winHi - winLo)), H - 8);
   // 每通道独立 min-max + 10% 边距 + 1e-6/||0.5 双重保护（同 drawMultiSignal）
   const mkScale = vals => {
     const mm = minMax(vals);
@@ -1164,33 +1160,62 @@ function drawSeqMulti(sm) {
     const mn = mm.mn - mg;
     return { mn, span: Math.max(1e-6, (mm.mx + mg) - mn) };
   };
-  const yOf = (c, v) => H - 8 - (v - c.mn) / c.span * (H - 16);
-  // 输入通道：绿系细线（1px）画整条序列列；未选中时淡绿（同单通道 raw 的处理）
-  const RAW_COLORS = ['#22c55e', '#4ade80', '#86efac'];
+  // 色族：输入=蓝 / 标签=绿 / 预测=琥珀，各 3 色，族内按通道序号 %3 取色（与多变量图一致）
+  const IN_COLORS = ['#3b82f6', '#60a5fa', '#93c5fd'];
+  const LABEL_COLORS = ['#22c55e', '#4ade80', '#86efac'];
+  const PRED_COLORS = ['#f59e0b', '#fbbf24', '#fde68a'];
+  // 预写颜色注册表（含隐藏通道），保证显隐切换后选中/悬停样式一致
+  for (let k = 0; k < nIn; k++) SIG_COLORS['x' + (k + 1)] = IN_COLORS[k % 3];
+  for (let m = 0; m < nOut; m++) SIG_COLORS['p' + (m + 1)] = PRED_COLORS[m % 3];
+  // 图例分组：输入/输出/模拟；标签 y* 仅用于图例与显隐，不注册曲线
+  const legendGroups = [
+    { grp: 'in', name: '输入', color: IN_COLORS[0], kind: 'x' },
+    { grp: 'label', name: '输出', color: LABEL_COLORS[0], kind: 'y' },
+    { grp: 'pred', name: '模拟', color: PRED_COLORS[0], kind: 'p' }
+  ].map(g => {
+    const cnt = g.kind === 'x' ? nIn : nOut;
+    const pal = g.kind === 'x' ? IN_COLORS : g.kind === 'y' ? LABEL_COLORS : PRED_COLORS;
+    return {
+      grp: g.grp, name: g.name, color: g.color,
+      items: Array.from({ length: cnt }, (_, j) => ({ key: g.kind + (j + 1), color: pal[j % 3] }))
+    };
+  });
+  const legendBottom = drawSigLegend(W, legendGroups);
+  const top = legendBottom + 3;
+  const yOf = (c, v) => H - 8 - (v - c.mn) / c.span * (H - top - 8);
+  // 高亮当前窗口（绘图区在图例下方）
+  const winLo = sxIdx(start), winHi = sxIdx(Math.max(start + T - 1, tgtIdx(T - 1)));
+  ctxS.fillStyle = 'rgba(99,102,241,.08)';
+  ctxS.fillRect(Math.min(winLo, winHi), top, Math.max(2, Math.abs(winHi - winLo)), H - top - 8);
+  // 输入通道：蓝系细线（1px）画整条序列列；未选中时淡蓝
   if (series.length > 1) {
     for (let k = 0; k < nIn; k++) {
-      const key = 'raw' + (k + 1);
-      SIG_COLORS[key] = RAW_COLORS[k % 3];
+      const key = 'x' + (k + 1);
+      if (sigHidden(key)) continue;
       const sc = mkScale(series.map(r => r[k]));
       const pts = series.map((r, i) => ({ x: sxIdx(i), y: yOf(sc, r[k]), i, vx: i, vy: r[k] }));
       ctxS.beginPath(); pts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
-      sigAdd(key, pts, { kind: 'raw' });
+      sigAdd(key, pts, { kind: 'in' });
       if (SIG.sel === key || SIG.hover === key) sigStroke(key, 1);
-      else { ctxS.strokeStyle = 'rgba(34,197,94,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
+      else { ctxS.strokeStyle = 'rgba(59,130,246,.3)'; ctxS.lineWidth = 1; ctxS.stroke(); }
     }
   }
   // 输出通道：预测琥珀线（2px）+ 标签绿散点（不 sigAdd）；范围 = 标签列 ∪ 预测列，防止预测越界出画
-  const PRED_COLORS = ['#f59e0b', '#fbbf24', '#fde68a'];
+  // 范围始终按 标签∪预测 计算，不随显隐变化
   for (let m = 0; m < nOut; m++) {
-    const key = 'pred' + (m + 1);
-    SIG_COLORS[key] = PRED_COLORS[m % 3];
+    const yKey = 'y' + (m + 1);
+    const pKey = 'p' + (m + 1);
     const sc = mkScale(sm.y.map(r => r[m]).concat(pred.map(r => r[m])));
-    const ppts = pred.map((r, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: yOf(sc, r[m]), i: idx, vx: idx, vy: r[m] }; });
-    ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
-    sigAdd(key, ppts, { kind: 'pred' });
-    sigStroke(key, 2);
-    ctxS.fillStyle = 'rgba(34,197,94,.9)';
-    sm.y.forEach((r, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), yOf(sc, r[m]), 2, 0, 7); ctxS.fill(); });
+    if (!sigHidden(pKey)) {
+      const ppts = pred.map((r, i) => { const idx = tgtIdx(i); return { x: sxIdx(idx), y: yOf(sc, r[m]), i: idx, vx: idx, vy: r[m] }; });
+      ctxS.beginPath(); ppts.forEach((p, i) => i ? ctxS.lineTo(p.x, p.y) : ctxS.moveTo(p.x, p.y));
+      sigAdd(pKey, ppts, { kind: 'pred' });
+      sigStroke(pKey, 2);
+    }
+    if (!sigHidden(yKey)) {
+      ctxS.fillStyle = 'rgba(34,197,94,.9)';
+      sm.y.forEach((r, i) => { ctxS.beginPath(); ctxS.arc(sxIdx(tgtIdx(i)), yOf(sc, r[m]), 2, 0, 7); ctxS.fill(); });
+    }
   }
   // 信息栏：仅无探针时写；逐输出通道显示 预测/目标；尾部沿用单通道版的提示与已选后缀
   const last = T - 1;

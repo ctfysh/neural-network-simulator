@@ -82,7 +82,8 @@ const vm = require('vm');
 vm.createContext(ctx);
 const apiCode = `;globalThis.__api = {
   get net(){return net}, get seq(){return seq}, get netType(){return netType}, get mode(){return mode},
-  get data(){return data}, get lossHistory(){return lossHistory}, get SIG(){return SIG}, get S(){return S},
+  get data(){return data}, get lossHistory(){return lossHistory}, get SIG(){return SIG},
+  get SIG_COLORS(){return SIG_COLORS}, get S(){return S},
   get training(){return training}, get seqLayout(){return seqLayout}, get TIP(){return TIP},
   setNetType, genData, buildNetwork, train, setMode, parseCSV, drawAll, drawSignal, autoLayout, oneEpoch,
   seqStepFwd, drawSeqSignal, sigPrune, sigNearestX, ED, edOpenNode, edOpenEdge, edCloseAll, startRename, setNetType, edApply, drawLoss, edCtxItemsForNode
@@ -451,14 +452,14 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   assert(Number.isFinite(api.oneEpoch(0.05)), 'multiseq oneEpoch finite');
   api.drawSignal();
   const sk = api.SIG.curves.map(c => c.key);
-  assert(sk.includes('raw1') && sk.includes('raw2') && sk.includes('pred1') && sk.includes('pred2'), 'seq multi view keys raw1-2/pred1-2');
-  assert(!sk.includes('raw') && !sk.includes('pred'), 'seq multi view does not reuse old keys');
+  assert(sk.includes('x1') && sk.includes('x2') && sk.includes('p1') && sk.includes('p2'), 'seq multi view keys x1-2/p1-2');
+  assert(!sk.includes('raw') && !sk.includes('pred') && !sk.includes('raw1') && !sk.includes('pred1'), 'seq multi view does not reuse old keys');
   const sinfo = getEl('pred-info').innerHTML;
   assert(sinfo.includes('预测') && sinfo.includes('目标') && sinfo.includes('y1'), 'seq multi pred-info per channel');
   // 单通道序列保持原样
   taskEl.value = 'sine'; api.genData(); api.drawSignal();
   const sk2 = api.SIG.curves.map(c => c.key);
-  assert(sk2.includes('raw') && sk2.includes('pred') && !sk2.includes('raw1'), 'sine keeps single-channel keys');
+  assert(sk2.includes('raw') && sk2.includes('pred') && !sk2.includes('x1') && !sk2.includes('p1'), 'sine keeps single-channel keys');
   // 数据短于窗口 → 回退样本按通道宽度构造（Review Focus #4）
   // 注意：T 取自 seq.T（buildNetwork 内才从 seq-T 元素重读，app.js:594），必须经 buildNetwork 驱动
   taskEl.value = 'multiseq'; api.genData();
@@ -654,6 +655,52 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   api.setNetType('lstm');
   taskEl.value = 'sine'; api.genData(); api.drawSignal();
   assert(api.SIG.chips.length === 0, 'single-channel sine has no legend chips');
+
+  // —— 序列多通道：键名 x/p、蓝系输入、图例开关、3→4 折行、CSV 键名 ——
+  taskEl.value = 'multiseq'; api.genData();
+  getEl('data-indim').value = '2'; getEl('data-outdim').value = '2'; api.genData(); api.drawSignal();
+  assert(api.data.inDim === 2 && api.data.outDim === 2, 'multiseq reset 2→2');
+  const skU = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','p1','p2'].every(k => skU.includes(k)) && !skU.some(k => k === 'raw' || k === 'pred' || k === 'raw1' || k === 'pred1'), 'seq multi keys unified to x/p');
+  assert(api.SIG_COLORS.x1 === '#3b82f6' && api.SIG_COLORS.x2 === '#60a5fa', 'seq multi inputs use blue family');
+  const scats = api.SIG.chips.filter(c => c.kind === 'cat');
+  const svars = api.SIG.chips.filter(c => c.kind === 'var');
+  assert(scats.length === 3 && ['in','label','pred'].every(g => scats.some(c => c.grp === g)), 'seq multi legend has 3 category chips');
+  assert(svars.length === 6 && ['x1','x2','y1','y2','p1','p2'].every(k => svars.some(c => c.key === k)), 'seq multi legend has 6 variable chips');
+  assert(api.SIG.chips.every(c => c.x >= 0 && c.y >= 0 && c.x + c.w <= 260 && c.y + c.h <= 220), 'seq multi legend chips inside canvas');
+  const clickSeqChip = id => {
+    const c = api.SIG.chips.find(c => c.id === id);
+    getEl('cv-signal').fire('mousedown', { clientX: c.x + c.w / 2, clientY: c.y + c.h / 2 });
+  };
+  clickSeqChip('var:x1');
+  let seqKeysNow = api.SIG.curves.map(c => c.key);
+  assert(api.SIG.hidden.has('x1') && !seqKeysNow.includes('x1') && seqKeysNow.includes('x2') && seqKeysNow.includes('p1') && seqKeysNow.includes('p2'), 'seq multi var x1 chip hides x1');
+  clickSeqChip('var:x1');
+  assert(!api.SIG.hidden.has('x1'), 'seq multi var x1 chip restores x1');
+  clickSeqChip('cat:pred');
+  seqKeysNow = api.SIG.curves.map(c => c.key);
+  assert(api.SIG.hidden.has('p1') && api.SIG.hidden.has('p2') && !seqKeysNow.some(k => k === 'p1' || k === 'p2'), 'seq multi cat pred hides p1/p2');
+  clickSeqChip('cat:label');
+  assert(api.SIG.hidden.has('y1') && api.SIG.hidden.has('y2'), 'seq multi cat label hides virtual y keys');
+  let seqDrawOk = true; try { api.drawSignal(); } catch (e) { seqDrawOk = false; }
+  assert(seqDrawOk, 'seq multi draw with hidden label does not throw');
+  api.SIG.hidden.clear(); api.drawSignal();
+  // 3→4：键名 + 图例 11 个变量 chip 自动换行且都在画布内
+  getEl('data-indim').value = '3'; getEl('data-outdim').value = '4'; api.genData(); api.drawSignal();
+  const k34 = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','x3','p1','p2','p3','p4'].every(k => k34.includes(k)) && !k34.some(k => k === 'raw' || k === 'pred' || k === 'raw1' || k === 'pred1'), 'multiseq 3→4 draws x1-3/p1-4 without old keys');
+  assert(api.SIG.chips.filter(c => c.kind === 'var').length === 11, 'multiseq 3→4 legend has 11 variable chips');
+  assert(api.SIG.chips.every(c => c.x >= 0 && c.y >= 0 && c.x + c.w <= 260 && c.y + c.h <= 220), 'multiseq 3→4 legend chips wrap inside canvas');
+  // CSV：multiseq 4 列 2→2 → x/p 键；sine 多列 2→1 → x/p 多通道键
+  getEl('data-outdim').value = '2';
+  api.parseCSV('a,b,y1,y2\n1,2,3,4\n2,3,4,5\n3,4,5,6\n4,5,6,7');
+  assert(api.data.inDim === 2 && api.data.outDim === 2, 'seq csv 4-col imports 2→2');
+  const kcsv = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','p1','p2'].every(k => kcsv.includes(k)) && !kcsv.includes('raw1') && !kcsv.includes('pred1'), 'seq csv 2→2 uses x/p keys');
+  taskEl.value = 'sine'; api.genData();
+  api.parseCSV('a,b,y\n1,2,3\n2,3,4\n3,4,5\n4,5,6\n5,6,7\n6,7,8\n7,8,9\n8,9,10\n9,10,11\n10,11,12');
+  const kcsv2 = api.SIG.curves.map(c => c.key);
+  assert(api.data.inDim === 2 && api.data.outDim === 1 && ['x1','x2','p1'].every(k => kcsv2.includes(k)), 'sine multi-col csv uses multi-channel x/p keys');
 
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
