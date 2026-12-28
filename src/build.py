@@ -15,6 +15,6 @@ def build(out):
         r=subprocess.run(['node','--check',p],capture_output=True,text=True)
         if r.returncode: bad.append((i,r.stderr.splitlines()[:4]))
     return bad
-b=build('神经网络模拟器.html')
+b=build('neural-network-simulator.html')
 print('语法错误:',b if b else '无 ✅')
 sys.exit(1 if b else 0)

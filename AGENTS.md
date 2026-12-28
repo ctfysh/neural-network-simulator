@@ -4,16 +4,16 @@ Dependency-free static web app: a neural-network teaching simulator with a Chine
 
 ## Layout
 
-- `神经网络模拟器_源码/` — editable source: `index.html`, `style.css`, `nn.js`, `editor.js`, `app.js`, `build.py`.
-- `神经网络模拟器.html` (repo root) — committed build artifact: the same app with CSS/JS inlined. Never edit it directly; edit source and rebuild.
+- `src/` — editable source: `index.html`, `style.css`, `nn.js`, `editor.js`, `app.js`, `build.py`.
+- `neural-network-simulator.html` (repo root) — committed build artifact: the same app with CSS/JS inlined. Never edit it directly; edit source and rebuild.
 
 ## Build and verify
 
 ```sh
-cd 神经网络模拟器_源码 && python3 build.py && mv 神经网络模拟器.html ../ && chmod +x ../神经网络模拟器.html
+cd src && python3 build.py && mv neural-network-simulator.html ../ && chmod +x ../neural-network-simulator.html
 ```
 
-- `build.py` uses paths relative to cwd: it reads `index.html`, `nn.js`, `editor.js`, `app.js`, `style.css` from the current directory and writes `神经网络模拟器.html` into that same directory. Run it from inside `神经网络模拟器_源码/`, then move the output to the repo root. Running it from the root fails with `FileNotFoundError`.
+- `build.py` uses paths relative to cwd: it reads `index.html`, `nn.js`, `editor.js`, `app.js`, `style.css` from the current directory and writes `neural-network-simulator.html` into that same directory. Run it from inside `src/`, then move the output to the repo root. Running it from the root fails with `FileNotFoundError`.
 - The build is the only check: it inlines everything and runs `node --check` on each `<script>` block (temp files in `/tmp/_chk_*.js`), exiting 1 on syntax errors. Requires `python3` and `node`.
 - The build writes the output with mode 644 while the repo tracks it as 100755, so without `chmod +x` git reports a mode-only diff.
 - No other automated verification exists.
