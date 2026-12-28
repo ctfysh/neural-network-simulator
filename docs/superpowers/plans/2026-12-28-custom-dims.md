@@ -17,7 +17,7 @@
 - 不直接编辑仓库根 `神经网络模拟器.html`：只改源码，在 `神经网络模拟器_源码/` 内运行 `python3 build.py`，`mv 神经网络模拟器.html ../` 后必须 `chmod +x`（build 写 644，仓库追踪 755）。
 - 不回归固定任务：`regression` 1→1、`binary` 2→1、`next`/`sine` 1→1；1→1 散点图键 `real`/`pred`、单通道序列键 `raw`/`pred` 不变。维度范围 1..8；默认 `multi` 3→2、`multiseq` 2→2。
 - `SIG.hidden` 是会话级内存状态（刷新重置，不写 localStorage），跨重绘/生成/切任务保持。
-- 测试基线：`ui_smoke.js` 现有 122 条断言保持绿。允许的既有改动只有：(a) multiseq 键名断言 `raw1/raw2/pred1/pred2` → `x1/x2/p1/p2`（Task 4）；(b) 既有「多维 CSV 导入（3 输入 → 1 输出）」导入前置 `data-outdim='1'`（Task 2，仅前置设置不改断言）。新增断言只追加在现有测试块之后、`console.log(process.exitCode ...)` 之前。
+- 测试基线：`ui_smoke.js` 现有 122 条断言保持绿。允许的既有改动只有：(a) multiseq 键名断言（原 L451/452）与 sine 单通道守卫（原 L458）随统一命名更新为 `x1/x2/p1/p2` 与 `!x1/!p1`，共 3 行（Task 4）；(b) 既有「多维 CSV 导入（3 输入 → 1 输出）」导入前置 `data-outdim='1'`（Task 2，仅前置设置不改断言）。新增断言只追加在现有测试块之后、`console.log(process.exitCode ...)` 之前。
 - harness 运行：`node 神经网络模拟器_源码/ui_smoke.js`；成功末行 `ALL SMOKE TESTS PASSED`、退出码 0；失败打印 `FAIL:` 行并退出码非零。
 - TDD：每个任务先写失败测试并确认 RED，再实现，再跑绿，最后提交。
 
