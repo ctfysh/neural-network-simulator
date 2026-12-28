@@ -81,11 +81,19 @@
         <select id="data-task">
           <option value="regression">回归 (拟合曲线)</option>
           <option value="binary">二分类</option>
-          <option value="multi">多维回归 (3→2)</option>
+          <option value="multi">多维回归 (N→M)</option>
           <option value="next">序列预测 (下一步)</option>
           <option value="sine">序列拟合 (逐点)</option>
-          <option value="multiseq">多维序列 (2→2)</option>
+          <option value="multiseq">多维序列 (N→M)</option>
         </select>
+      </div>
+      <div class="row" id="row-indim">
+        <label>输入个数</label>
+        <input id="data-indim" type="number" value="3" min="1" max="8">
+      </div>
+      <div class="row" id="row-outdim">
+        <label>输出个数</label>
+        <input id="data-outdim" type="number" value="2" min="1" max="8">
       </div>
       <div class="row">
         <label>样本数</label>
@@ -107,7 +115,7 @@
       <button id="btn-gen">随机生成数据</button>
       <button id="btn-import">导入 CSV</button>
       <input id="file-input" type="file" accept=".csv,.txt" style="display:none">
-      <p class="hint">CSV 格式：每行 <code>x,y</code>（回归）或 <code>x1,x2,...,label</code>。</p>
+      <p class="hint">CSV 格式：每行 <code>x,y</code>（回归）或 <code>x1,x2,...,label</code>。多维回归/多维序列下「输出个数」即 CSV 输出列数（取最后 M 列），其余列为输入；其他任务 CSV 输出固定 1 列。</p>
     </section>
 
     <section>

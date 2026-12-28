@@ -5,6 +5,25 @@ let netType = 'mlp';               // mlp | rnn | lstm | gru
 let mode = 'edit';                 // edit | run
 const S = { dragging: null, linking: null, hover: null, selEdge: null };
 let data = { xs: [], ys: [], inDim: 1, outDim: 1, task: 'regression' };
+const SEQ_TASKS = ['next', 'sine', 'multiseq'];
+const DIM_TASKS = ['multi', 'multiseq'];
+const DIM_STORE = { multi: [3, 2], multiseq: [2, 2] };
+let dimShownTask = null;           // 当前显示维度输入框的任务名（非维度任务为 null）
+function dimClamp(v, dflt) {
+  let n = Math.round(+v);
+  if (!Number.isFinite(n)) n = Math.round(+dflt);
+  if (!Number.isFinite(n)) n = 1;
+  return Math.max(1, Math.min(8, n));
+}
+function readTaskDims(task) {
+  const dflt = DIM_STORE[task] || [1, 1];
+  const inEl = document.getElementById('data-indim'), outEl = document.getElementById('data-outdim');
+  const inDim = dimClamp(inEl.value, dflt[0]);
+  const outDim = dimClamp(outEl.value, dflt[1]);
+  inEl.value = String(inDim); outEl.value = String(outDim);
+  DIM_STORE[task] = [inDim, outDim];
+  return [inDim, outDim];
+}
 let lossHistory = [];
 let training = false, stopFlag = false;
 const isSeq = () => netType !== 'mlp';
@@ -480,11 +499,20 @@ function targetFn(name, x) {
 }
 function syncDataControls() {
   const task = document.getElementById('data-task');
-  const seqOnly = ['next', 'sine', 'multiseq'];
-  [...task.options].forEach(o => { o.disabled = isSeq() ? !seqOnly.includes(o.value) : seqOnly.includes(o.value); });
-  if (isSeq() && !seqOnly.includes(task.value)) task.value = 'sine';
-  if (!isSeq() && seqOnly.includes(task.value)) task.value = task.dataset.prev || 'regression';
+  [...task.options].forEach(o => { o.disabled = isSeq() ? !SEQ_TASKS.includes(o.value) : SEQ_TASKS.includes(o.value); });
+  if (isSeq() && !SEQ_TASKS.includes(task.value)) task.value = 'sine';
+  if (!isSeq() && SEQ_TASKS.includes(task.value)) task.value = task.dataset.prev || 'regression';
   const v = task.value;
+  // 离开维度任务时先存档（覆盖改了框没生成、onchange 与 setNetType 三条离开路径）
+  if (dimShownTask && dimShownTask !== v) DIM_STORE[dimShownTask] = readTaskDims(dimShownTask);
+  if (DIM_TASKS.includes(v) && v !== dimShownTask) {
+    document.getElementById('data-indim').value = String(DIM_STORE[v][0]);
+    document.getElementById('data-outdim').value = String(DIM_STORE[v][1]);
+  }
+  dimShownTask = DIM_TASKS.includes(v) ? v : null;
+  const dimDisp = DIM_TASKS.includes(v) ? 'flex' : 'none';
+  document.getElementById('row-indim').style.display = dimDisp;
+  document.getElementById('row-outdim').style.display = dimDisp;
   document.getElementById('row-fn').style.display = (v === 'regression' || v === 'sine') ? 'flex' : 'none';
   document.getElementById('row-noise').style.display = (v === 'binary') ? 'none' : 'flex';
   data.task = v;
@@ -499,7 +527,7 @@ function genData() {
   data.task = task;
   data.xs = []; data.ys = [];
   if (isSeq()) {
-    if (task === 'multiseq') { data.inDim = 2; data.outDim = 2; } else { data.inDim = 1; data.outDim = 1; }
+    if (task === 'multiseq') { [data.inDim, data.outDim] = readTaskDims('multiseq'); } else { data.inDim = 1; data.outDim = 1; }
     data.nSeq = Math.max(1, Math.round(n / 20));
     if (task === 'next') {
       // 一条长序列：x_{t+1} = sin(2 x_t) + 噪声
@@ -509,15 +537,26 @@ function genData() {
         data.xs.push([v]); data.ys.push([nx]); v = nx;
       }
     } else if (task === 'multiseq') {
-      // 多维序列：输入 c1=sin(0.3t+φ)、c2=cos(0.13t+φ₂)；输出 y1=c1 的下一步（时序依赖）、y2=瞬时混合
+      // 多维序列：各输入通道以不同频率振荡；输出通道为下一时刻值或相邻通道混合
+      const inDim = data.inDim, outDim = data.outDim;
+      const freqs = Array.from({ length: inDim }, (_, k) => k === 0 ? 0.3 : 0.13 / k);
       for (let s = 0; s < data.nSeq; s++) {
-        const ph = Math.random() * 6.28, ph2 = Math.random() * 6.28;
+        const phs = Array.from({ length: inDim }, () => Math.random() * 6.28);
         const len = Math.max(12, Math.floor(Math.max(40, n) / data.nSeq));
         for (let i = 0; i < len; i++) {
-          const c1 = Math.sin(0.3 * i + ph), c2 = Math.cos(0.13 * i + ph2);
-          data.xs.push([c1, c2]);
-          data.ys.push([Math.sin(0.3 * (i + 1) + ph) + randn() * noise,
-                        0.5 * c1 + 0.5 * c2 + randn() * noise]);
+          const cs = freqs.map((f, k) => Math.sin(f * i + phs[k]));
+          data.xs.push(cs);
+          const ys = [];
+          for (let m = 0; m < outDim; m++) {
+            const a = Math.floor(m / 2) % inDim;
+            if (m % 2 === 0) {
+              ys.push(Math.sin(freqs[a] * (i + 1) + phs[a]) + randn() * noise);
+            } else {
+              const b = inDim > 1 ? (a + 1) % inDim : a;
+              ys.push(0.5 * cs[a] + 0.5 * cs[b] + randn() * noise);
+            }
+          }
+          data.ys.push(ys);
         }
       }
     } else {
@@ -541,13 +580,24 @@ function genData() {
       data.ys.push([targetFn(fn, x) + randn() * noise]);
     }
   } else if (task === 'multi') {
-    // 多维回归：y1 非线性（依赖 x1/x2），y2 线性（依赖 x1/x3）；x1 被两输出共享
-    data.inDim = 3; data.outDim = 2;
+    // 多维回归：输出通道由输入通道的非线性/线性组合得到
+    [data.inDim, data.outDim] = readTaskDims('multi');
     for (let i = 0; i < n; i++) {
-      const x1 = -2 + 4 * Math.random(), x2 = -2 + 4 * Math.random(), x3 = -2 + 4 * Math.random();
-      data.xs.push([x1, x2, x3]);
-      data.ys.push([Math.sin(x1) + 0.5 * x2 + randn() * noise,
-                    0.4 * x1 + 0.6 * x3 + randn() * noise]);
+      const xs = Array.from({ length: data.inDim }, () => -2 + 4 * Math.random());
+      data.xs.push(xs);
+      const ys = [];
+      for (let j = 0; j < data.outDim; j++) {
+        const a = Math.floor(j / 2) % data.inDim;
+        if (j % 2 === 0) {
+          const b = data.inDim > 1 ? (a + 1) % data.inDim : a;
+          ys.push(Math.sin(xs[a]) + 0.5 * xs[b] + randn() * noise);
+        } else {
+          let b = (a + 2) % data.inDim;
+          if (b === a && data.inDim > 1) b = (a + 1) % data.inDim;
+          ys.push(0.4 * xs[a] + 0.6 * xs[b] + randn() * noise);
+        }
+      }
+      data.ys.push(ys);
     }
   } else {
     data.inDim = 2; data.outDim = 1;
@@ -642,7 +692,7 @@ function makeSeqSamples() {
   seq.samples = [];
   const ts = document.getElementById('data-task').value;
   seq.task = ts;
-  if (ts === 'multiseq') {
+  if (multi) {
     // 多维序列：保留整行（多通道），切分方式与 sine 相同
     const per = data.nSeq ? Math.max(4, Math.floor(data.xs.length / Math.max(1, data.nSeq))) : 1;
     for (let s = 0; s + T <= data.xs.length; s += per) {
@@ -1175,9 +1225,13 @@ function setNetType(t) {
     else { seqHidden = hin.value; hin.value = mlpHidden; }
   }
   const task = document.getElementById('data-task');
-  if (s) {
-    if (task.value !== 'next' && task.value !== 'sine') { task.dataset.prev = task.value; task.value = 'sine'; }
-  } else if (task.value === 'next' || task.value === 'sine') { task.value = task.dataset.prev || 'regression'; }
+  if (s !== wasSeq) {
+    if (s) {
+      if (!SEQ_TASKS.includes(task.value)) { task.dataset.prev = task.value; task.value = 'sine'; }
+    } else if (SEQ_TASKS.includes(task.value)) {
+      task.value = task.dataset.prev || 'regression';
+    }
+  }
   syncDataControls();
   lossHistory = [];
   if (s && wasSeq) {

@@ -52,6 +52,8 @@ Object.assign(getEl('seq-T'), { value: '8' });
 Object.assign(getEl('data-n'), { value: '100' });
 Object.assign(getEl('data-fn'), { value: 'sine' });
 Object.assign(getEl('data-noise'), { value: '0.05' });
+Object.assign(getEl('data-indim'), { value: '3' });
+Object.assign(getEl('data-outdim'), { value: '2' });
 Object.assign(getEl('tr-lr'), { value: '0.05' });
 Object.assign(getEl('tr-epochs'), { value: '3' });
 Object.assign(getEl('tr-batch'), { value: '32' });
@@ -468,6 +470,76 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   assert(api.SIG.curves.every(c => c.pts.every(p => Number.isFinite(p.vx) && Number.isFinite(p.vy))), 'fallback multi-channel draws without NaN');
   Object.assign(getEl('seq-T'), { value: '8' });
   api.buildNetwork();
+
+  // —— 自定义维度：可见性、4→3、夹紧、记忆、seq→seq、未生成也记住、固定任务 ——
+  api.setNetType('mlp');
+  taskEl.value = 'multi'; api.genData();
+  assert(getEl('row-indim').style.display === 'flex' && getEl('row-outdim').style.display === 'flex', 'multi shows dim rows');
+  getEl('data-indim').value = '4'; getEl('data-outdim').value = '3';
+  api.genData();
+  assert(api.data.inDim === 4 && api.data.outDim === 3 && api.data.xs.length === 100 && api.data.xs.every(r => r.length === 4) && api.data.ys.every(r => r.length === 3), 'multi 4→3 row widths');
+  assert(api.net.inputs().length === 4 && api.net.outputs().length === 3, 'multi 4→3 rebuilds network');
+  assert(api.data.ys.every((r, i) => {
+    const x = api.data.xs[i];
+    return Math.abs(r[0] - (Math.sin(x[0]) + 0.5 * x[1])) < 0.5
+      && Math.abs(r[1] - (0.4 * x[0] + 0.6 * x[2])) < 0.5
+      && Math.abs(r[2] - (Math.sin(x[1]) + 0.5 * x[2])) < 0.5;
+  }), 'multi 4→3 formulas y1/y2/y3');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'multi 4→3 oneEpoch finite');
+  api.drawSignal();
+  const mk4 = api.SIG.curves.map(c => c.key);
+  assert(['x1','x2','x3','x4','y1','y2','y3','p1','p2','p3'].every(k => mk4.includes(k)), 'multi 4→3 draws all variable curves');
+  // 夹紧
+  getEl('data-indim').value = '99'; getEl('data-outdim').value = '-2';
+  api.genData();
+  assert(api.data.inDim === 8 && api.data.outDim === 1, 'dims clamp to 8→1');
+  assert(getEl('data-indim').value === '8' && getEl('data-outdim').value === '1', 'clamped dims written back to boxes');
+  // 按任务记忆（跨 MLP/序列切换）
+  getEl('data-indim').value = '4'; getEl('data-outdim').value = '3'; api.genData();
+  api.setNetType('lstm');
+  taskEl.value = 'multiseq'; api.genData();
+  assert(getEl('row-indim').style.display === 'flex' && getEl('row-outdim').style.display === 'flex', 'multiseq shows dim rows');
+  assert(api.data.inDim === 2 && api.data.outDim === 2 && getEl('data-indim').value === '2' && getEl('data-outdim').value === '2', 'multiseq remembers 2→2 defaults');
+  api.setNetType('mlp');
+  assert(taskEl.value === 'multi' && api.data.inDim === 4 && api.data.outDim === 3 && getEl('data-indim').value === '4' && getEl('data-outdim').value === '3', 'multi remembers 4→3 after switching back');
+  // setNetType seq→seq 不重置 multiseq
+  api.setNetType('lstm'); taskEl.value = 'multiseq'; api.genData();
+  api.setNetType('rnn');
+  assert(taskEl.value === 'multiseq' && api.seq.kind === 'rnn' && api.data.inDim === 2 && api.data.outDim === 2, 'seq→seq switch keeps multiseq task and dims');
+  api.setNetType('lstm');
+  assert(taskEl.value === 'multiseq' && api.seq.kind === 'lstm', 'seq→seq second switch keeps multiseq');
+  // multiseq 1→1 走单通道
+  getEl('data-indim').value = '1'; getEl('data-outdim').value = '1'; api.genData();
+  assert(api.data.inDim === 1 && api.data.outDim === 1, 'multiseq 1→1 dims');
+  api.drawSignal();
+  const k11 = api.SIG.curves.map(c => c.key);
+  assert(k11.includes('raw') && k11.includes('pred') && !k11.includes('x1') && !k11.includes('p1'), 'multiseq 1→1 uses single-channel keys');
+  // multiseq 3→4（维度/样本/前向/预测文案；键名断言在 Task 4）
+  getEl('data-indim').value = '3'; getEl('data-outdim').value = '4'; api.genData();
+  assert(api.data.inDim === 3 && api.data.outDim === 4, 'multiseq 3→4 dims');
+  assert(api.seq.samples[0].x.every(r => r.length === 3) && api.seq.samples[0].y.every(r => r.length === 4), 'multiseq 3→4 sample row widths');
+  const fw34 = api.seq.forwardSeq(api.seq.samples[0].x);
+  assert(fw34[api.seq.T - 1].length === 4, 'multiseq 3→4 forward outputs 4 channels');
+  assert(Number.isFinite(api.oneEpoch(0.05)), 'multiseq 3→4 oneEpoch finite');
+  let draw34ok = true; try { api.drawSignal(); } catch (e) { draw34ok = false; }
+  assert(draw34ok && getEl('pred-info').innerHTML.includes('y4'), 'multiseq 3→4 draw and pred-info y4');
+  // 改了框没点生成就切类型，仍记住
+  api.setNetType('mlp');
+  getEl('data-indim').value = '5'; getEl('data-outdim').value = '4';
+  api.setNetType('rnn');
+  api.setNetType('mlp');
+  assert(taskEl.value === 'multi' && getEl('data-indim').value === '5' && getEl('data-outdim').value === '4' && api.data.inDim === 5 && api.data.outDim === 4, 'dims remembered when leaving without generating');
+  // 固定任务隐藏维度框
+  taskEl.value = 'regression'; api.genData();
+  assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'regression hides dim rows');
+  taskEl.value = 'binary'; api.genData();
+  assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'binary hides dim rows');
+  api.setNetType('rnn');
+  assert(taskEl.value === 'sine' && getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'sine hides dim rows');
+  taskEl.value = 'next'; api.genData();
+  assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'next hides dim rows');
+  taskEl.value = 'sine'; api.genData();
+  assert(getEl('row-indim').style.display === 'none' && getEl('row-outdim').style.display === 'none', 'sine hides dim rows again');
 
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
