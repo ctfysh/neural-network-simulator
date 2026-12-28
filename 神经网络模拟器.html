@@ -203,11 +203,11 @@ select.ed-v { cursor: pointer; font-family: inherit; }
           <option value="multiseq">多维序列 (N→M)</option>
         </select>
       </div>
-      <div class="row" id="row-indim">
+      <div class="row" id="row-indim" style="display:none">
         <label>输入个数</label>
         <input id="data-indim" type="number" value="3" min="1" max="8">
       </div>
-      <div class="row" id="row-outdim">
+      <div class="row" id="row-outdim" style="display:none">
         <label>输出个数</label>
         <input id="data-outdim" type="number" value="2" min="1" max="8">
       </div>
@@ -2087,7 +2087,7 @@ cvSig.addEventListener('mousemove', ev => {
       const info = document.getElementById('pred-info');
       info.innerHTML = SIG.probe.key === 'pred'
         ? `选中：<b>预测曲线</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`
-        : `选中：<b>${SIG_NAMES[SIG.probe.key]}</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`;
+        : `选中：<b>${SIG_NAMES[SIG.probe.key] || SIG.probe.key}</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`;
       drawSignal();
     }
     return;

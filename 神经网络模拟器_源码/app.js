@@ -1275,7 +1275,7 @@ cvSig.addEventListener('mousemove', ev => {
       const info = document.getElementById('pred-info');
       info.innerHTML = SIG.probe.key === 'pred'
         ? `选中：<b>预测曲线</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`
-        : `选中：<b>${SIG_NAMES[SIG.probe.key]}</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`;
+        : `选中：<b>${SIG_NAMES[SIG.probe.key] || SIG.probe.key}</b> · x=${best.vx.toFixed(3)} → y=${best.vy.toFixed(3)}`;
       drawSignal();
     }
     return;

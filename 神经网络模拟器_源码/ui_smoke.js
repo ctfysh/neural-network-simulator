@@ -702,6 +702,42 @@ function assert(cond, msg) { if (!cond) { console.log('FAIL:', msg); process.exi
   const kcsv2 = api.SIG.curves.map(c => c.key);
   assert(api.data.inDim === 2 && api.data.outDim === 1 && ['x1','x2','p1'].every(k => kcsv2.includes(k)), 'sine multi-col csv uses multi-channel x/p keys');
 
+  // —— 多变量曲线拖拽探针名回退：pred-info 不得出现 undefined ——
+  const savedSig = { sel: api.SIG.sel, probe: api.SIG.probe, hover: api.SIG.hover, chipHover: api.SIG.chipHover, hidden: new Set(api.SIG.hidden) };
+  api.SIG.hidden.clear();
+  api.setNetType('mlp');
+  taskEl.value = 'multi';
+  getEl('data-indim').value = '3'; getEl('data-outdim').value = '2';
+  api.genData();
+  api.SIG.sel = null; api.SIG.probe = null; api.SIG.hover = null; api.SIG.chipHover = null;
+  api.drawSignal();
+  const dragInChip = p => api.SIG.chips.some(c => p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h);
+  const dragSegDist = (p, a, b) => {
+    const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+    const t = L2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2)) : 0;
+    return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
+  };
+  const dragP1Curve = api.SIG.curves.find(c => c.key === 'p1');
+  const dragOtherCurves = api.SIG.curves.filter(c => c.key !== 'p1');
+  let dragPickPt = null, dragPickClear = -1;
+  for (const q of dragP1Curve.pts) {
+    if (dragInChip(q)) continue;
+    let md = Infinity;
+    for (const oc of dragOtherCurves) for (let i = 1; i < oc.pts.length; i++) md = Math.min(md, dragSegDist(q, oc.pts[i - 1], oc.pts[i]));
+    if (md > dragPickClear) { dragPickClear = md; dragPickPt = q; }
+  }
+  const dragCvSig = getEl('cv-signal');
+  dragCvSig.fire('mousedown', { clientX: dragPickPt.x, clientY: dragPickPt.y });
+  const dragKey = api.SIG.sel;
+  dragCvSig.fire('mousemove', { clientX: dragPickPt.x + 6, clientY: dragPickPt.y + 3 });
+  const dragInfo = getEl('pred-info').innerHTML;
+  assert(['x1','x2','x3','y1','y2','p1','p2'].includes(dragKey) && dragInfo.includes('选中：') && dragInfo.includes(dragKey) && !dragInfo.includes('undefined'),
+    'multi curve drag probe info falls back to key and never shows undefined: ' + dragInfo);
+  dragCvSig.fire('mouseleave');
+  api.SIG.hidden.clear(); for (const k of savedSig.hidden) api.SIG.hidden.add(k);
+  api.SIG.sel = savedSig.sel; api.SIG.probe = savedSig.probe; api.SIG.hover = savedSig.hover; api.SIG.chipHover = savedSig.chipHover;
+  api.drawSignal();
+
   console.log(process.exitCode ? 'SOME TESTS FAILED' : 'ALL SMOKE TESTS PASSED');
   process.exit(process.exitCode || 0);
 })().catch(e => { console.error('HARNESS ERROR', e); process.exit(1); });
